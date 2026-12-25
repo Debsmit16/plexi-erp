@@ -1,0 +1,3243 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Module {
+  SETTINGS
+  USERS
+  SECURITY_GATE
+  INVENTORY
+  FINISHED_GOODS // Deprecated legacy DB compat - excluded from ACTIVE_RBAC_MODULES
+  PRODUCTION
+  TAPE_PLANT
+  LOOM
+  LAMINATION
+  PRINTING
+  CONVERTEX
+  VALVOMATIC
+  QUALITY_CONTROL // Deprecated legacy DB compat - excluded from ACTIVE_RBAC_MODULES
+  RECYCLING_PLANT
+  ROLL_TRACE
+  MAINTENANCE // Deprecated legacy DB compat - excluded from ACTIVE_RBAC_MODULES
+  DISPATCH // Deprecated legacy DB compat - excluded from ACTIVE_RBAC_MODULES
+  DATA_CENTRE
+  HR
+  DOCUMENT_CONTROL
+}
+
+
+model Role {
+  id                 String           @id @default(cuid())
+  name               String           @unique
+  description        String?
+  canUploadPhoto     Boolean          @default(false)
+  canCapturePhoto    Boolean          @default(true)
+  canUnlockTimeSlots Boolean          @default(false)
+  permissions        RolePermission[]
+  users              User[]
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+}
+
+model RolePermission {
+  id        String  @id @default(cuid())
+  roleId    String
+  module    Module
+  canCreate Boolean @default(false)
+  canRead   Boolean @default(false)
+  canUpdate Boolean @default(false)
+  canDelete Boolean @default(false)
+
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, module])
+  @@index([module])
+}
+
+model User {
+  id            String      @id @default(cuid())
+  employeeId    String?     @unique
+  name          String?
+  email         String?     @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?
+  phone         String?
+  isActive      Boolean     @default(true)
+  roleId        String?
+  role          Role?       @relation(fields: [roleId], references: [id])
+  departmentId  String?
+  department    Department? @relation(fields: [departmentId], references: [id])
+  accounts      Account[]
+  sessions      Session[]
+  auditLogs     AuditLog[]
+  files             FileAsset[]
+  gateEntries       GateEntry[]    @relation("GateEntryCreator")
+  gateStatusLogs    GateStatusLog[] @relation("GateStatusLogger")
+  verifiedDocuments GateDocument[] @relation("DocumentVerifier")
+  inventoryTransactions InventoryTransaction[]
+  productionPlansCreated   ProductionPlan[]     @relation("ProductionPlanCreator")
+  productionPlansApproved  ProductionPlan[]     @relation("ProductionPlanApprover")
+  productionPlanLines        ProductionPlanLine[] @relation("ProductionPlanLineOperator")
+  productionPlanLineAssignments ProductionPlanLineOperator[]
+  productionRunsRecorded       ProductionRun[]              @relation("ProductionRunRecorder")
+  shiftHandovers               ShiftHandover[]              @relation("ShiftHandoverAuthor")
+  loomAssignments              LoomAssignment[]
+  loomRunsOperated             LoomProductionRun[]          @relation("LoomRunOperator")
+  laminationRunsOperated       LaminationProductionRun[]    @relation("LaminationRunOperator")
+  printingRunsOperated         PrintingProductionRun[]      @relation("PrintingRunOperator")
+  printingRunHelperAssignments PrintingProductionRunHelper[]
+  cuttingRunsOperated          CuttingProductionRun[]       @relation("CuttingRunOperator")
+  convertexRunsOperated        ConvertexProductionRun[]     @relation("ConvertexRunOperator")
+  valvomaticRunsOperated       ValvomaticProductionRun[]    @relation("ValvomaticRunOperator")
+  bcsRunsOperated              BcsProductionRun[]           @relation("BcsRunOperator")
+  manualStitchRunsOperated     ManualStitchProductionRun[]  @relation("ManualStitchRunOperator")
+  balesCreated                 Bale[]                       @relation("BaleCreator")
+  qcInspections                QcInspection[]               @relation("QcInspector")
+  reworkTicketsAssigned        QcReworkTicket[]             @relation("ReworkOperator")
+  reworkTicketsCompleted       QcReworkTicket[]             @relation("ReworkCompleter")
+  scrapRecordsRecorded         ScrapRecord[]                @relation("ScrapRecorder")
+  recyclingBatchesOperated     RecyclingBatch[]             @relation("RecyclingOperator")
+  maintenanceLogsReported      MaintenanceLog[]             @relation("MaintenanceReporter")
+  maintenanceLogsAssigned      MaintenanceLog[]             @relation("MaintenanceTechnician")
+  maintenanceLogsResolved      MaintenanceLog[]             @relation("MaintenanceResolver")
+  finishedGoodsLotsReceived    FinishedGoodsLot[]           @relation("FinishedGoodsReceiver")
+  dispatchOrdersCreated        DispatchOrder[]              @relation("DispatchOrderCreator")
+  dispatchOrdersLoaded         DispatchOrder[]              @relation("DispatchOrderLoader")
+  issuedDocuments              IssuedDocument[]             @relation("IssuedDocumentIssuer")
+  retractedDocuments           IssuedDocument[]             @relation("IssuedDocumentRetractor")
+  createdAt         DateTime       @default(now())
+  updatedAt     DateTime    @updatedAt
+
+
+
+  @@index([roleId, isActive])
+  @@index([departmentId])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+enum ItemType {
+  RAW_MATERIAL
+  FINISHED_GOOD
+  SEMI_FINISHED_GOOD
+  SCRAP
+}
+
+enum UomType {
+  WEIGHT
+  LENGTH
+  QUANTITY
+  VOLUME
+}
+
+model Shift {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  startTime String
+  endTime   String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  productionPlans ProductionPlan[]
+  handovers       ShiftHandover[]
+  loomAssignments LoomAssignment[]
+  bales           Bale[]
+  tapePlantPlans              TapePlantPlan[]
+  tapePlantTemperatures       TapePlantTemperatureReading[]
+  tapePlantDriveParameters    TapePlantDriveParameter[]
+  tapePlantRawMaterials       TapePlantRawMaterial[]
+  tapePlantPostProductions    TapePlantPostProduction[]
+  tapePlantBobbinIssues       TapePlantBobbinIssue[]
+
+  gracePeriodMinutes          Int      @default(15)
+  halfDayHours                Float    @default(4.0)
+  fullDayHours                Float    @default(8.0)
+  isNightShift                Boolean  @default(false)
+  dailyAttendances            DailyAttendance[]
+}
+
+enum StockMaterialType {
+  RAW_MATERIALS
+  BOBBINS
+  PP_ROLLS
+  LPP_ROLLS
+  LAMINATED_ROLLS
+  PRINTED_ROLLS
+  CUT_MATERIAL
+  WORK_IN_PROGRESS
+  FINISHED_BAGS
+  BALES
+  SCRAP
+  RP_GRANULES
+  EXTERNAL_MATERIALS
+}
+
+model UnitOfMeasurement {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  abbreviation String   @unique
+  type         UomType
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  inventoryItems InventoryItem[]
+  stocks         Stock[]
+}
+
+model Category {
+  id            String        @id @default(cuid())
+  name          String        @unique
+  description   String?
+  itemType      ItemType
+  subCategories SubCategory[]
+  isActive      Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  inventoryItems InventoryItem[]
+}
+
+model Driver {
+  id            String      @id @default(cuid())
+  name          String
+  phone         String      @unique
+  licenseNumber String?
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
+
+model Stock {
+  id            String             @id @default(cuid())
+  code          String             @unique
+  name          String             @unique
+  materialType  StockMaterialType
+  uomId         String
+  description   String?
+  isActive      Boolean            @default(true)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  uom           UnitOfMeasurement  @relation(fields: [uomId], references: [id])
+  truckLines    TruckStockDetail[]
+  inventoryItems InventoryItem[]
+
+  @@index([materialType])
+  @@index([uomId])
+}
+
+
+model SubCategory {
+  id          String   @id @default(cuid())
+  categoryId  String
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  inventoryItems InventoryItem[]
+
+  @@unique([categoryId, name])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  correlationId String?
+  userId        String?
+  action        String
+  module        Module
+  entityId      String?
+  oldValues     Json?
+  newValues     Json?
+  ipAddress     String?
+  userAgent     String?
+  durationMs    Int?
+  createdAt     DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([correlationId])
+  @@index([module])
+  @@index([action])
+  @@index([userId])
+  @@index([entityId])
+  @@index([createdAt])
+}
+
+model FileAsset {
+  id         String   @id @default(cuid())
+  fileName   String
+  fileKey    String   @unique
+  mimeType   String
+  sizeBytes  Int
+  module     Module
+  uploadedBy String?
+  url        String? // Presigned URL or public URL
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [uploadedBy], references: [id], onDelete: SetNull)
+
+  @@index([module])
+  @@index([uploadedBy])
+}
+
+// ==========================================
+// Phase 1: Factory & Organization Master Data
+// ==========================================
+
+model Department {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  code        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  sections Section[]
+  users    User[]
+}
+
+model Section {
+  id           String   @id @default(cuid())
+  departmentId String
+  name         String
+  code         String   @unique
+  description  String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  machines   Machine[]
+
+  @@unique([departmentId, name])
+  @@index([departmentId])
+}
+
+enum LocationType {
+  GATE
+  WAREHOUSE
+  PRODUCTION_FLOOR
+  SCRAP_YARD
+  OFFICE
+}
+
+model Location {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  code        String       @unique
+  type        LocationType
+  description String?
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  inventoryItems InventoryItem[]
+  inventoryBatches InventoryBatch[]
+  productionRolls  ProductionRoll[]
+  scrapRecords     ScrapRecord[]    @relation("LocationScrapRecords")
+  recyclingBatches RecyclingBatch[] @relation("RecyclingOutputLocation")
+  finishedGoodsLots FinishedGoodsLot[] @relation("LocationFinishedGoodsLots")
+}
+
+
+model Machine {
+  id           String   @id @default(cuid())
+  sectionId    String
+  name         String
+  serialNumber String?  @unique
+  make         String?
+  model        String?
+  status       String   @default("ACTIVE") // ACTIVE, MAINTENANCE, INACTIVE
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  section Section @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  productionPlanLines ProductionPlanLine[]
+  loomAssignmentMachines LoomAssignmentMachine[]
+  loomRuns               LoomProductionRun[]     @relation("LoomRunMachine")
+  laminationRuns         LaminationProductionRun[] @relation("LaminationRunMachine")
+  printingRuns           PrintingProductionRun[]   @relation("PrintingRunMachine")
+  cuttingRuns            CuttingProductionRun[]    @relation("CuttingRunMachine")
+  convertexRuns          ConvertexProductionRun[]  @relation("ConvertexRunMachine")
+  valvomaticRuns         ValvomaticProductionRun[] @relation("ValvomaticRunMachine")
+  bcsRuns                BcsProductionRun[]        @relation("BcsRunMachine")
+  maintenanceLogs        MaintenanceLog[]
+
+  @@index([sectionId])
+  @@index([status])
+  @@index([isActive])
+}
+
+model ConfigParameter {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String
+  description String?
+  isSystem    Boolean  @default(false) // System configs cannot be deleted
+  updatedBy   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model LogEntry {
+  id               String    @id @default(uuid())
+  timestamp        DateTime  @default(now())
+  userId           String?
+  correlationId    String    @unique
+  module           String    // e.g., "AUTH", "SECURITY_GATE", "SETTINGS", "PROFILE"
+  severity         String    // INFO, NOTICE, WARN, ERROR, CRITICAL, SECURITY
+  action           String    // descriptive name of the event
+  payload          Json      // original payload (redacted before save)
+  redactedPayload  Json      // payload after redaction (stored for audit)
+  ip               String?
+  location         String?
+  userAgent        String?
+  durationMs       Int?
+  meta             Json?     // any extra data (e.g., requestId, deviceId)
+  diffs            LogDiff[] @relation("LogEntryDiffs")
+
+  // Request-level fields (API/Request Logs per PRD §2)
+  httpMethod       String?   // GET, POST, PATCH, DELETE
+  url              String?   // The request URL/route
+  statusCode       Int?      // HTTP response status code
+
+  // Device/Client fields (per PRD §6)
+  deviceType       String?   // desktop, mobile, tablet
+  browser          String?   // Chrome 126, Firefox 128, etc.
+  os               String?   // Windows 11, macOS 15, etc.
+
+  // Performance indexes for search
+  @@index([timestamp])
+  @@index([module])
+  @@index([severity])
+  @@index([userId])
+  @@index([statusCode])
+  @@index([httpMethod])
+}
+
+model LogDiff {
+  id          String   @id @default(uuid())
+  logEntryId  String
+  logEntry    LogEntry @relation("LogEntryDiffs", fields: [logEntryId], references: [id])
+  entity      String   // e.g., "Department", "User"
+  entityId    String
+  before      Json
+  after       Json
+
+  @@index([logEntryId])
+}
+
+// ==========================================
+// Phase 4: Security & Gate Management
+// ==========================================
+
+enum GateEntryStatus {
+  ARRIVED
+  DOCUMENT_VERIFICATION
+  VERIFIED
+  PARKING
+  READY
+  LOADING
+  UNLOADING
+  COMPLETED
+  GATE_OUT
+  ON_HOLD
+  REJECTED
+  CANCELLED
+}
+
+enum GatePurpose {
+  LOADING
+  UNLOADING
+  OTHER
+}
+
+enum DocumentStatus {
+  PENDING
+  UNDER_VERIFICATION
+  VERIFIED
+  REJECTED
+}
+
+model GateEntry {
+  id               String          @id @default(cuid())
+  entryNumber      String          @unique // E.g., GE-20231015-001
+  truckNumber      String
+  driverName       String
+  driverContact    String?
+  driverLicenseNumber String?
+  transporter      String?
+  supplierCustomer String?
+  purpose          GatePurpose
+  status           GateEntryStatus @default(ARRIVED)
+  
+  arrivalTime      DateTime        @default(now())
+  exitTime         DateTime?
+  
+  expectedMaterial String?
+  expectedQuantity Float?
+  
+  // Parking/Waiting
+  parkingLocation  String?
+  waitingReason    String?
+  
+  // Final Exit
+  finalQuantity    Float?
+  finalRemarks     String?
+  
+  createdBy        String?
+  updatedBy        String?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  stockDetails     TruckStockDetail[]
+  documents        GateDocument[]
+  statusLogs       GateStatusLog[]
+  dispatchOrders   DispatchOrder[]
+  
+  // Relation to user who created it
+  user             User?           @relation("GateEntryCreator", fields: [createdBy], references: [id])
+
+  @@index([status])
+  @@index([truckNumber])
+  @@index([arrivalTime])
+  @@index([status, arrivalTime])
+}
+
+model TruckStockDetail {
+  id               String    @id @default(cuid())
+  gateEntryId      String
+  stockId          String?
+  materialName     String
+  materialType     String?
+  quantity         Float
+  unit             String
+  batchLot         String?
+  supplierCustomer String?
+  expectedQuantity Float?
+  actualQuantity   Float?
+  
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  gateEntry        GateEntry @relation(fields: [gateEntryId], references: [id], onDelete: Cascade)
+  stock            Stock?    @relation(fields: [stockId], references: [id], onDelete: SetNull)
+
+  @@index([stockId])
+  @@index([gateEntryId])
+}
+
+model GateDocument {
+  id             String         @id @default(cuid())
+  gateEntryId    String
+  documentType   String         // E.g., Invoice, Weighbridge Slip, PO
+  fileUrl        String?        // URL or file reference
+  status         DocumentStatus @default(PENDING)
+  remarks        String?
+  verifiedBy     String?        // User ID
+  verifiedAt     DateTime?
+
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  gateEntry      GateEntry      @relation(fields: [gateEntryId], references: [id], onDelete: Cascade)
+  verifier       User?          @relation("DocumentVerifier", fields: [verifiedBy], references: [id])
+
+  @@index([gateEntryId, status])
+}
+
+model GateStatusLog {
+  id          String          @id @default(cuid())
+  gateEntryId String
+  status      GateEntryStatus
+  timestamp   DateTime        @default(now())
+  updatedBy   String?
+  remarks     String?
+  metadata    Json?
+
+  createdAt   DateTime        @default(now())
+
+  gateEntry   GateEntry       @relation(fields: [gateEntryId], references: [id], onDelete: Cascade)
+  user        User?           @relation("GateStatusLogger", fields: [updatedBy], references: [id], onDelete: SetNull)
+
+  @@index([gateEntryId])
+  @@index([gateEntryId, timestamp])
+  @@index([timestamp])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ==========================================
+// Phase 3: Materials & Inventory Management
+// ==========================================
+
+model InventoryItem {
+  id              String   @id @default(cuid())
+  code            String   @unique
+  name            String
+  description     String?
+  itemType        ItemType
+  categoryId      String?
+  subCategoryId   String?
+  uomId           String
+  locationId      String?
+  stockId         String?  @unique
+  
+  currentStock    Float    @default(0)
+  reservedStock   Float    @default(0)
+  minimumStock    Float    @default(0)
+  
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  category        Category?    @relation(fields: [categoryId], references: [id])
+  subCategory     SubCategory? @relation(fields: [subCategoryId], references: [id])
+  uom             UnitOfMeasurement @relation(fields: [uomId], references: [id])
+  location        Location?    @relation(fields: [locationId], references: [id])
+  stock           Stock?       @relation(fields: [stockId], references: [id], onDelete: SetNull)
+  transactions    InventoryTransaction[]
+  batches         InventoryBatch[]
+  productionPlanLines ProductionPlanLine[]
+  bobbinRunsAsRawMaterial BobbinProductionRun[] @relation("BobbinRunRawMaterial")
+  bobbinRunsAsOutput      BobbinProductionRun[] @relation("BobbinRunOutput")
+  loomRunsAsBobbin        LoomProductionRun[]   @relation("LoomRunBobbin")
+  loomRunsAsRoll          LoomProductionRun[]   @relation("LoomRunRoll")
+  productionRolls         ProductionRoll[]
+  cuttingRunsAsOutput     CuttingProductionRun[] @relation("CuttingRunOutput")
+  convertexRunsAsInput    ConvertexProductionRun[] @relation("ConvertexRunInput")
+  convertexRunsAsOutput   ConvertexProductionRun[] @relation("ConvertexRunOutput")
+  valvomaticRunsAsOutput  ValvomaticProductionRun[] @relation("ValvomaticRunOutput")
+  bcsRunsAsOutput         BcsProductionRun[]      @relation("BcsRunOutput")
+  manualStitchRunsAsInput ManualStitchProductionRun[] @relation("ManualStitchRunInput")
+  manualStitchRunsAsOutput ManualStitchProductionRun[] @relation("ManualStitchRunOutput")
+  balesAsProduct          Bale[] @relation("BaleProduct")
+  balesAsOutput           Bale[] @relation("BaleOutputItem")
+  scrapRecords            ScrapRecord[] @relation("ItemScrapRecords")
+  recyclingBatchesAsOutput RecyclingBatch[] @relation("RecyclingOutputItem")
+  finishedGoodsLots       FinishedGoodsLot[] @relation("ItemFinishedGoodsLots")
+  dispatchOrderLines      DispatchOrderLine[] @relation("ItemDispatchLines")
+
+  @@index([itemType])
+  @@index([categoryId])
+  @@index([locationId])
+  @@index([stockId])
+}
+
+enum TransactionType {
+  IN
+  OUT
+  ADJUSTMENT
+}
+
+model InventoryTransaction {
+  id              String   @id @default(cuid())
+  itemId          String
+  type            TransactionType
+  quantity        Float
+  batchLot        String?
+  referenceType   String?  // e.g. "GATE_ENTRY", "MANUAL", "SCRAP"
+  referenceId     String?  // e.g. GateEntry.id, ScrapRecord.id
+  remarks         String?
+  
+  userId          String?
+  createdAt       DateTime @default(now())
+
+  item            InventoryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  user            User?         @relation(fields: [userId], references: [id])
+  scrapRecords    ScrapRecord[] @relation("ScrapInventoryTransaction")
+  recyclingBatches RecyclingBatch[] @relation("RecyclingInventoryTransaction")
+  finishedGoodsLots FinishedGoodsLot[] @relation("FinishedGoodsInventoryTransaction")
+
+  @@index([itemId])
+  @@index([type])
+  @@index([referenceType])
+  @@index([referenceId])
+
+  @@index([batchLot])
+  @@index([createdAt])
+}
+
+model InventoryBatch {
+  id          String   @id @default(cuid())
+  itemId      String
+  batchLot    String
+  quantity    Float    @default(0)
+  locationId  String?
+  gateEntryId String?
+  receivedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  item     InventoryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  location Location?     @relation(fields: [locationId], references: [id], onDelete: SetNull)
+
+  @@unique([itemId, batchLot])
+  @@index([itemId])
+  @@index([batchLot])
+  @@index([locationId])
+  @@index([gateEntryId])
+}
+
+enum ProductionPhase {
+  BOBBIN
+  LOOM
+  LAMINATION
+  PRINTING
+  CUTTING
+  CONVERTEX
+  VALVOMATIC
+  BCS
+  MANUAL_STITCH
+  BALING
+}
+
+enum FinishingRoute {
+  CONVERTEX
+  VALVOMATIC
+  BCS
+  MANUAL_STITCH
+}
+
+enum ProductionPlanStatus {
+  DRAFT
+  APPROVED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ProductionCharacteristicFieldType {
+  TEXT
+  NUMBER
+  SELECT
+  BOOLEAN
+  DATE
+}
+
+model ProductionPlan {
+  id           String               @id @default(cuid())
+  planNumber   String               @unique
+  shiftId      String?
+  planDate     DateTime             @default(now())
+  status       ProductionPlanStatus @default(DRAFT)
+  notes        String?
+  createdById  String
+  approvedById String?
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  shift      Shift?               @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  createdBy  User                 @relation("ProductionPlanCreator", fields: [createdById], references: [id])
+  approvedBy User?                @relation("ProductionPlanApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  lines      ProductionPlanLine[]
+
+  @@index([status])
+  @@index([planDate])
+  @@index([shiftId])
+  @@index([planDate, status])
+}
+
+model ProductionPlanLine {
+  id              String          @id @default(cuid())
+  planId          String
+  phase           ProductionPhase
+  finishingRoute  FinishingRoute?
+  machineId       String?
+  operatorId      String?
+  inventoryItemId String?
+  targetQty       Float           @default(0)
+  priority        Int             @default(0)
+  instructions    String?
+  sortOrder       Int             @default(0)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  plan            ProductionPlan                  @relation(fields: [planId], references: [id], onDelete: Cascade)
+  machine         Machine?                        @relation(fields: [machineId], references: [id], onDelete: SetNull)
+  operator        User?                           @relation("ProductionPlanLineOperator", fields: [operatorId], references: [id], onDelete: SetNull)
+  inventoryItem   InventoryItem?                  @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  operators       ProductionPlanLineOperator[]
+  characteristics ProductionCharacteristicValue[]
+  runs            ProductionRun[]
+
+  @@index([planId])
+  @@index([phase])
+  @@index([finishingRoute])
+  @@index([machineId])
+  @@index([inventoryItemId])
+}
+
+model ProductionPlanLineOperator {
+  id         String   @id @default(cuid())
+  planLineId String
+  userId     String
+  createdAt  DateTime @default(now())
+
+  planLine ProductionPlanLine @relation(fields: [planLineId], references: [id], onDelete: Cascade)
+  user     User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([planLineId, userId])
+  @@index([planLineId])
+  @@index([userId])
+}
+
+model ProductionCharacteristicDefinition {
+  id        String                            @id @default(cuid())
+  phase     ProductionPhase
+  key       String
+  label     String
+  fieldType ProductionCharacteristicFieldType
+  options   Json?
+  required  Boolean                           @default(false)
+  sortOrder Int                               @default(0)
+  isActive  Boolean                           @default(true)
+  createdAt DateTime                          @default(now())
+  updatedAt DateTime                          @updatedAt
+
+  values ProductionCharacteristicValue[]
+
+  @@unique([phase, key])
+  @@index([phase])
+}
+
+model ProductionCharacteristicValue {
+  id           String @id @default(cuid())
+  planLineId   String
+  definitionId String
+  value        String
+
+  planLine   ProductionPlanLine                 @relation(fields: [planLineId], references: [id], onDelete: Cascade)
+  definition ProductionCharacteristicDefinition @relation(fields: [definitionId], references: [id], onDelete: Restrict)
+
+  @@unique([planLineId, definitionId])
+  @@index([planLineId])
+}
+
+model ProductionRun {
+  id              String    @id @default(cuid())
+  planLineId      String
+  startedAt       DateTime  @default(now())
+  endedAt         DateTime?
+  targetQty       Float
+  actualQty       Float     @default(0)
+  acceptedQty     Float     @default(0)
+  rejectedQty     Float     @default(0)
+  reworkQty       Float     @default(0)
+  scrapQty        Float     @default(0)
+  downtimeMinutes Int       @default(0)
+  recordedById    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  planLine   ProductionPlanLine @relation(fields: [planLineId], references: [id], onDelete: Cascade)
+  recordedBy User?              @relation("ProductionRunRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  bobbinRun  BobbinProductionRun?
+  loomRun    LoomProductionRun?
+  laminationRun LaminationProductionRun?
+  printingRun   PrintingProductionRun?
+  cuttingRun    CuttingProductionRun?
+  convertexRun  ConvertexProductionRun?
+  valvomaticRun ValvomaticProductionRun?
+  bcsRun        BcsProductionRun?
+  manualStitchRun ManualStitchProductionRun?
+  productionRolls ProductionRoll[]
+
+  @@index([planLineId])
+  @@index([startedAt])
+  @@index([endedAt])
+  @@index([planLineId, startedAt])
+}
+
+model BobbinProductionRun {
+  id                    String   @id @default(cuid())
+  productionRunId       String   @unique
+  rawMaterialItemId     String
+  outputItemId          String?
+  inputQty              Float    @default(0)
+  outputQty             Float    @default(0)
+  bobbinCharacteristics Json?
+  inventoryPosted       Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  productionRun     ProductionRun  @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  rawMaterialItem   InventoryItem  @relation("BobbinRunRawMaterial", fields: [rawMaterialItemId], references: [id], onDelete: Restrict)
+  outputItem        InventoryItem? @relation("BobbinRunOutput", fields: [outputItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionRunId])
+  @@index([rawMaterialItemId])
+  @@index([outputItemId])
+}
+
+enum RollType {
+  PP
+  LPP
+}
+
+model LoomAssignment {
+  id             String   @id @default(cuid())
+  shiftId        String
+  operatorId     String
+  assignmentDate DateTime @default(now())
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  shift     Shift                   @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  operator  User                    @relation(fields: [operatorId], references: [id], onDelete: Restrict)
+  machines  LoomAssignmentMachine[]
+
+  @@index([shiftId])
+  @@index([operatorId])
+  @@index([assignmentDate])
+}
+
+model LoomAssignmentMachine {
+  id           String @id @default(cuid())
+  assignmentId String
+  machineId    String
+
+  assignment LoomAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  machine    Machine        @relation(fields: [machineId], references: [id], onDelete: Restrict)
+
+  @@unique([assignmentId, machineId])
+  @@unique([machineId, assignmentId])
+  @@index([assignmentId])
+  @@index([machineId])
+}
+
+model LoomProductionRun {
+  id              String    @id @default(cuid())
+  productionRunId String    @unique
+  loomMachineId   String
+  operatorId      String
+  bobbinItemId    String?
+  bobbinIssueQty  Float     @default(0)
+  rollOutputQty   Float     @default(0)
+  rollType        RollType?
+  rollItemId      String?
+  characteristics Json?
+  inventoryPosted Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  productionRun ProductionRun  @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  loomMachine   Machine        @relation("LoomRunMachine", fields: [loomMachineId], references: [id], onDelete: Restrict)
+  operator      User           @relation("LoomRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  bobbinItem    InventoryItem? @relation("LoomRunBobbin", fields: [bobbinItemId], references: [id], onDelete: SetNull)
+  rollItem      InventoryItem? @relation("LoomRunRoll", fields: [rollItemId], references: [id], onDelete: SetNull)
+  productionRoll ProductionRoll?
+
+  @@index([productionRunId])
+  @@index([loomMachineId])
+  @@index([operatorId])
+  @@index([bobbinItemId])
+  @@index([rollItemId])
+}
+
+model LaminationProductionRun {
+  id                  String   @id @default(cuid())
+  productionRunId     String   @unique
+  laminationMachineId String
+  operatorId          String
+  inputRollId         String
+  inputQty            Float    @default(0)
+  outputQty           Float    @default(0)
+  characteristics     Json?
+  inventoryPosted     Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  productionRun     ProductionRun   @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  laminationMachine Machine         @relation("LaminationRunMachine", fields: [laminationMachineId], references: [id], onDelete: Restrict)
+  operator          User            @relation("LaminationRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  inputRoll         ProductionRoll  @relation("LaminationInputRoll", fields: [inputRollId], references: [id], onDelete: Restrict)
+  productionRoll    ProductionRoll?
+
+  @@index([productionRunId])
+  @@index([laminationMachineId])
+  @@index([operatorId])
+  @@index([inputRollId])
+}
+
+model PrintingProductionRun {
+  id                String   @id @default(cuid())
+  productionRunId   String   @unique
+  printingMachineId String
+  operatorId        String
+  inputRollId       String
+  brand             String?
+  colour            String?
+  artworkRef        String?
+  inkMaterials      Json?
+  inputQty          Float    @default(0)
+  outputQty         Float    @default(0)
+  characteristics   Json?
+  inventoryPosted   Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  productionRun   ProductionRun                 @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  printingMachine Machine                       @relation("PrintingRunMachine", fields: [printingMachineId], references: [id], onDelete: Restrict)
+  operator        User                          @relation("PrintingRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  inputRoll       ProductionRoll                @relation("PrintingInputRoll", fields: [inputRollId], references: [id], onDelete: Restrict)
+  productionRoll  ProductionRoll?
+  helpers         PrintingProductionRunHelper[]
+
+  @@index([productionRunId])
+  @@index([printingMachineId])
+  @@index([operatorId])
+  @@index([inputRollId])
+}
+
+model PrintingProductionRunHelper {
+  id            String   @id @default(cuid())
+  printingRunId String
+  userId        String
+  createdAt     DateTime @default(now())
+
+  printingRun PrintingProductionRun @relation(fields: [printingRunId], references: [id], onDelete: Cascade)
+  user        User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([printingRunId, userId])
+  @@index([printingRunId])
+  @@index([userId])
+}
+
+model CuttingProductionRun {
+  id                String   @id @default(cuid())
+  productionRunId   String   @unique
+  cuttingMachineId  String
+  operatorId        String
+  inputRollId       String
+  cuttingSpec       String?
+  inputQty          Float    @default(0)
+  outputMaterialQty Float    @default(0)
+  outputItemId      String?
+  characteristics   Json?
+  inventoryPosted   Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  productionRun  ProductionRun  @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  cuttingMachine Machine        @relation("CuttingRunMachine", fields: [cuttingMachineId], references: [id], onDelete: Restrict)
+  operator       User           @relation("CuttingRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  inputRoll      ProductionRoll @relation("CuttingInputRoll", fields: [inputRollId], references: [id], onDelete: Restrict)
+  outputItem     InventoryItem? @relation("CuttingRunOutput", fields: [outputItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionRunId])
+  @@index([cuttingMachineId])
+  @@index([operatorId])
+  @@index([inputRollId])
+  @@index([outputItemId])
+}
+
+model ConvertexProductionRun {
+  id                 String   @id @default(cuid())
+  productionRunId    String   @unique
+  convertexMachineId String
+  operatorId         String
+  inputMaterialId    String
+  inputQty           Float    @default(0)
+  outputBagQty       Float    @default(0)
+  outputItemId       String?
+  characteristics    Json?
+  inventoryPosted    Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  productionRun    ProductionRun @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  convertexMachine Machine       @relation("ConvertexRunMachine", fields: [convertexMachineId], references: [id], onDelete: Restrict)
+  operator         User          @relation("ConvertexRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  inputMaterial    InventoryItem @relation("ConvertexRunInput", fields: [inputMaterialId], references: [id], onDelete: Restrict)
+  outputItem       InventoryItem? @relation("ConvertexRunOutput", fields: [outputItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionRunId])
+  @@index([convertexMachineId])
+  @@index([operatorId])
+  @@index([inputMaterialId])
+  @@index([outputItemId])
+}
+
+model ValvomaticProductionRun {
+  id                  String   @id @default(cuid())
+  productionRunId     String   @unique
+  valvomaticMachineId String
+  operatorId          String
+  inputs              Json
+  outputBagQty        Float    @default(0)
+  outputItemId        String?
+  characteristics     Json?
+  inventoryPosted     Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  productionRun     ProductionRun  @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  valvomaticMachine Machine        @relation("ValvomaticRunMachine", fields: [valvomaticMachineId], references: [id], onDelete: Restrict)
+  operator          User           @relation("ValvomaticRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  outputItem        InventoryItem? @relation("ValvomaticRunOutput", fields: [outputItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionRunId])
+  @@index([valvomaticMachineId])
+  @@index([operatorId])
+  @@index([outputItemId])
+}
+
+model BcsProductionRun {
+  id                String   @id @default(cuid())
+  productionRunId   String   @unique
+  bcsMachineId      String
+  operatorId        String
+  teamMemberIds     Json     @default("[]")
+  inputs            Json
+  outputBagQty      Float    @default(0)
+  outputItemId      String?
+  characteristics   Json?
+  bcsRulesSnapshot  Json?
+  inventoryPosted   Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  productionRun ProductionRun  @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  bcsMachine    Machine        @relation("BcsRunMachine", fields: [bcsMachineId], references: [id], onDelete: Restrict)
+  operator      User           @relation("BcsRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  outputItem    InventoryItem? @relation("BcsRunOutput", fields: [outputItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionRunId])
+  @@index([bcsMachineId])
+  @@index([operatorId])
+  @@index([outputItemId])
+}
+
+model ManualStitchProductionRun {
+  id              String   @id @default(cuid())
+  productionRunId String   @unique
+  operatorId      String
+  workerIds       Json     @default("[]")
+  inputMaterialId String
+  inputQty        Float    @default(0)
+  outputBagQty    Float    @default(0)
+  outputItemId    String?
+  characteristics Json?
+  inventoryPosted Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  productionRun ProductionRun  @relation(fields: [productionRunId], references: [id], onDelete: Cascade)
+  operator      User           @relation("ManualStitchRunOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  inputMaterial InventoryItem  @relation("ManualStitchRunInput", fields: [inputMaterialId], references: [id], onDelete: Restrict)
+  outputItem    InventoryItem? @relation("ManualStitchRunOutput", fields: [outputItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionRunId])
+  @@index([operatorId])
+  @@index([inputMaterialId])
+  @@index([outputItemId])
+}
+
+model Bale {
+  id              String            @id @default(cuid())
+  baleNumber      String            @unique
+  productId       String
+  baleItemId      String?
+  bagsPerBale     Float
+  quantity        Float
+  productionBatch String?
+  qualityStatus   RollQualityStatus @default(PENDING_QC)
+  shiftId         String
+  characteristics Json?
+  inventoryPosted Boolean           @default(false)
+  baledAt         DateTime          @default(now())
+  createdById     String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  product   InventoryItem  @relation("BaleProduct", fields: [productId], references: [id], onDelete: Restrict)
+  baleItem  InventoryItem? @relation("BaleOutputItem", fields: [baleItemId], references: [id], onDelete: SetNull)
+  shift     Shift          @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  createdBy User?          @relation("BaleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  finishedGoodsLots FinishedGoodsLot[] @relation("BaleFinishedGoodsLots")
+
+  @@index([productId])
+  @@index([baleItemId])
+  @@index([shiftId])
+  @@index([qualityStatus])
+  @@index([baledAt])
+}
+
+enum RollQualityStatus {
+  PENDING_QC
+  PASSED
+  FAILED
+  REWORK
+  ON_HOLD
+}
+
+enum ProductionRollSourcePhase {
+  LOOM
+  LAMINATION
+  PRINTING
+}
+
+model ProductionRoll {
+  id                  String                    @id @default(cuid())
+  rollNumber          String                    @unique
+  rollType            RollType
+  characteristics     Json?
+  weight              Float?
+  length              Float?
+  batchLot            String?
+  locationId          String?
+  qualityStatus       RollQualityStatus         @default(PENDING_QC)
+  inventoryItemId     String?
+  sourcePhase         ProductionRollSourcePhase @default(LOOM)
+  loomProductionRunId       String?                   @unique
+  laminationProductionRunId String?                   @unique
+  printingProductionRunId   String?                   @unique
+  productionRunId           String?
+  consumedAt                  DateTime?
+  remarks                     String?
+  createdAt                   DateTime                  @default(now())
+  updatedAt                   DateTime                  @updatedAt
+
+  location                Location?                @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  inventoryItem           InventoryItem?           @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  loomProductionRun       LoomProductionRun?       @relation(fields: [loomProductionRunId], references: [id], onDelete: SetNull)
+  laminationProductionRun LaminationProductionRun? @relation(fields: [laminationProductionRunId], references: [id], onDelete: SetNull)
+  printingProductionRun   PrintingProductionRun?   @relation(fields: [printingProductionRunId], references: [id], onDelete: SetNull)
+  productionRun           ProductionRun?           @relation(fields: [productionRunId], references: [id], onDelete: SetNull)
+  laminationRunsAsInput   LaminationProductionRun[] @relation("LaminationInputRoll")
+  printingRunsAsInput     PrintingProductionRun[]   @relation("PrintingInputRoll")
+  cuttingRunsAsInput      CuttingProductionRun[]    @relation("CuttingInputRoll")
+
+  @@index([rollType])
+  @@index([qualityStatus])
+  @@index([locationId])
+  @@index([inventoryItemId])
+  @@index([productionRunId])
+  @@index([createdAt])
+}
+
+model ShiftHandover {
+  id             String   @id @default(cuid())
+  shiftId        String
+  handoverDate   DateTime @default(now())
+  completedQty   Float    @default(0)
+  pendingQty     Float    @default(0)
+  wipNotes       String?
+  machineStatus  String?
+  qualityIssues  String?
+  scrapNotes     String?
+  remarks        String?
+  handedOverById String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  shift        Shift @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  handedOverBy User  @relation("ShiftHandoverAuthor", fields: [handedOverById], references: [id], onDelete: Restrict)
+
+  @@index([shiftId])
+  @@index([handoverDate])
+}
+
+// ─── Quality Control (Phase 5) ────────────────────────────────────────────────
+
+enum QcReferenceType {
+  ROLL
+  BALE
+  PRODUCTION_RUN
+  BATCH
+}
+
+enum QcDecision {
+  PASSED
+  FAILED
+  REWORK
+  ON_HOLD
+}
+
+enum QcInspectionStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model QcInspection {
+  id                 String             @id @default(cuid())
+  inspectionNumber   String             @unique
+  referenceType      QcReferenceType
+  referenceId        String
+  status             QcInspectionStatus @default(PENDING)
+  decision           QcDecision?
+  inspectorId        String?
+  notes              String?
+  defectReason       String?
+  reworkInstructions String?
+  samplesInspected   Int                @default(1)
+  parameters         Json?
+  inspectedAt        DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  inspector          User?              @relation("QcInspector", fields: [inspectorId], references: [id], onDelete: SetNull)
+  lines              QcInspectionLine[]
+  reworkTickets      QcReworkTicket[]
+
+  @@index([referenceType, referenceId])
+  @@index([status])
+  @@index([decision])
+  @@index([inspectorId])
+  @@index([createdAt])
+}
+
+model QcInspectionLine {
+  id             String       @id @default(cuid())
+  inspectionId   String
+  parameterName  String
+  standardValue  String?
+  actualValue    String
+  unit           String?
+  status         QcDecision   @default(PASSED)
+  remarks        String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  inspection     QcInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+
+  @@index([inspectionId])
+  @@index([status])
+}
+
+enum QcReworkStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model QcReworkTicket {
+  id                  String          @id @default(cuid())
+  ticketNumber        String          @unique
+  inspectionId        String?
+  sourceReferenceType QcReferenceType
+  sourceReferenceId   String
+  targetPhase         String
+  status              QcReworkStatus  @default(OPEN)
+  defectReason        String?
+  reworkInstructions  String?
+  assignedOperatorId  String?
+  completedById       String?
+  reworkQty           Float?
+  reworkCost          Float?
+  notes               String?
+  reworkCompletedAt   DateTime?
+  reInspectionId      String?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  inspection       QcInspection? @relation(fields: [inspectionId], references: [id], onDelete: SetNull)
+  assignedOperator User?         @relation("ReworkOperator", fields: [assignedOperatorId], references: [id], onDelete: SetNull)
+  completedBy      User?         @relation("ReworkCompleter", fields: [completedById], references: [id], onDelete: SetNull)
+
+  @@index([inspectionId])
+  @@index([sourceReferenceType, sourceReferenceId])
+  @@index([status])
+  @@index([targetPhase])
+  @@index([assignedOperatorId])
+  @@index([createdAt])
+}
+
+enum ScrapSourceType {
+  QC_INSPECTION
+  PRODUCTION_RUN
+  ROLL
+  BALE
+  MANUAL
+}
+
+model ScrapRecord {
+  id                     String          @id @default(cuid())
+  scrapNumber            String          @unique
+  sourceType             ScrapSourceType @default(QC_INSPECTION)
+  sourceId               String?
+  phase                  String
+  reasonCode             String
+  quantity               Float
+  unit                   String          @default("kg")
+  inventoryItemId        String?
+  locationId             String?
+  inventoryTransactionId String?
+  recyclingBatchId       String?
+  isRecycled             Boolean         @default(false)
+  recordedById           String?
+  notes                  String?
+  recordedAt             DateTime        @default(now())
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  inventoryItem        InventoryItem?        @relation("ItemScrapRecords", fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  location             Location?             @relation("LocationScrapRecords", fields: [locationId], references: [id], onDelete: SetNull)
+  recordedBy           User?                 @relation("ScrapRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  inventoryTransaction InventoryTransaction? @relation("ScrapInventoryTransaction", fields: [inventoryTransactionId], references: [id], onDelete: SetNull)
+  recyclingBatch       RecyclingBatch?       @relation("BatchScrapRecords", fields: [recyclingBatchId], references: [id], onDelete: SetNull)
+
+  @@index([sourceType, sourceId])
+  @@index([phase])
+  @@index([reasonCode])
+  @@index([inventoryItemId])
+  @@index([locationId])
+  @@index([recordedById])
+  @@index([recordedAt])
+  @@index([recyclingBatchId])
+  @@index([isRecycled])
+}
+
+enum RecyclingStatus {
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model RecyclingBatch {
+  id                     String          @id @default(cuid())
+  batchNumber            String          @unique
+  inputScrapQty          Float           @default(0)
+  outputRpQty            Float?
+  wasteLossQty           Float?
+  granuleGrade           String?         // e.g. "RP-PP-GRADE-A", "RP-HDPE", "STANDARD"
+  status                 RecyclingStatus @default(IN_PROGRESS)
+  outputItemId           String?
+  outputLocationId       String?
+  operatorId             String?
+  inventoryTransactionId String?
+  notes                  String?
+  startedAt              DateTime        @default(now())
+  completedAt            DateTime?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  outputItem           InventoryItem?        @relation("RecyclingOutputItem", fields: [outputItemId], references: [id], onDelete: SetNull)
+  outputLocation       Location?             @relation("RecyclingOutputLocation", fields: [outputLocationId], references: [id], onDelete: SetNull)
+  operator             User?                 @relation("RecyclingOperator", fields: [operatorId], references: [id], onDelete: SetNull)
+  inventoryTransaction InventoryTransaction? @relation("RecyclingInventoryTransaction", fields: [inventoryTransactionId], references: [id], onDelete: SetNull)
+  scrapRecords         ScrapRecord[]         @relation("BatchScrapRecords")
+
+  @@index([status])
+  @@index([outputItemId])
+  @@index([outputLocationId])
+  @@index([operatorId])
+  @@index([startedAt])
+  @@index([completedAt])
+}
+
+enum MaintenanceType {
+  BREAKDOWN
+  PREVENTATIVE
+  ROUTINE_SERVICE
+  INSPECTION
+  CALIBRATION
+}
+
+enum MaintenanceStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CANCELLED
+}
+
+enum MaintenancePriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model MaintenanceLog {
+  id                   String              @id @default(cuid())
+  logNumber            String              @unique
+  machineId            String
+  type                 MaintenanceType     @default(BREAKDOWN)
+  priority             MaintenancePriority @default(MEDIUM)
+  status               MaintenanceStatus   @default(OPEN)
+  title                String
+  description          String
+  downtimeMinutes      Int                 @default(0)
+  cost                 Float?
+  reportedById         String?
+  assignedTechnicianId String?
+  resolvedById         String?
+  reportedAt           DateTime            @default(now())
+  startedAt            DateTime?
+  resolvedAt           DateTime?
+  correctiveAction     String?
+  partsReplaced        String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  machine            Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  reportedBy         User?   @relation("MaintenanceReporter", fields: [reportedById], references: [id], onDelete: SetNull)
+  assignedTechnician User?   @relation("MaintenanceTechnician", fields: [assignedTechnicianId], references: [id], onDelete: SetNull)
+  resolvedBy         User?   @relation("MaintenanceResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([machineId])
+  @@index([type])
+  @@index([status])
+  @@index([priority])
+  @@index([reportedById])
+  @@index([assignedTechnicianId])
+  @@index([reportedAt])
+  @@index([resolvedAt])
+}
+
+// ─── Phase 6: Finished Goods & Commercial Dispatch ─────────────────────────────
+
+enum FinishedGoodsStatus {
+  AVAILABLE
+  RESERVED
+  ALLOCATED
+  DISPATCHED
+  ON_HOLD
+  SCRAPPED
+}
+
+model FinishedGoodsLot {
+  id                     String              @id @default(cuid())
+  lotNumber              String              @unique
+  inventoryItemId        String
+  baleId                 String?
+  quantity               Float               @default(0)
+  initialQuantity        Float               @default(0)
+  allocatedQty           Float               @default(0)
+  dispatchedQty          Float               @default(0)
+  unit                   String              @default("bags")
+  productionBatch        String?
+  grossWeight            Float?
+  netWeight              Float?
+  qualityStatus          RollQualityStatus   @default(PASSED)
+  status                 FinishedGoodsStatus @default(AVAILABLE)
+  locationId             String?
+  inventoryTransactionId String?
+  notes                  String?
+  receivedById           String?
+  receivedAt             DateTime            @default(now())
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+
+  inventoryItem        InventoryItem         @relation("ItemFinishedGoodsLots", fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  bale                 Bale?                 @relation("BaleFinishedGoodsLots", fields: [baleId], references: [id], onDelete: SetNull)
+  location             Location?             @relation("LocationFinishedGoodsLots", fields: [locationId], references: [id], onDelete: SetNull)
+  receivedBy           User?                 @relation("FinishedGoodsReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
+  inventoryTransaction InventoryTransaction? @relation("FinishedGoodsInventoryTransaction", fields: [inventoryTransactionId], references: [id], onDelete: SetNull)
+  dispatchAllocations  DispatchAllocation[]  @relation("FinishedGoodsAllocations")
+
+  @@index([inventoryItemId])
+  @@index([baleId])
+  @@index([locationId])
+  @@index([status])
+  @@index([qualityStatus])
+  @@index([productionBatch])
+  @@index([receivedAt])
+}
+
+enum DispatchOrderStatus {
+  DRAFT
+  CONFIRMED
+  PICKING
+  LOADED
+  DISPATCHED
+  CANCELLED
+}
+
+enum DispatchAllocationStatus {
+  ALLOCATED
+  LOADED
+  CANCELLED
+}
+
+model DispatchOrder {
+  id              String              @id @default(cuid())
+  orderNumber     String              @unique
+  customerName    String
+  customerContact String?
+  customerAddress String?
+  status          DispatchOrderStatus @default(DRAFT)
+  gateEntryId     String?
+  transporter     String?
+  vehicleNumber   String?
+  driverName      String?
+  driverPhone     String?
+  totalQty        Float               @default(0)
+  dispatchedQty   Float               @default(0)
+  dispatchedAt    DateTime?
+  notes           String?
+  createdById     String?
+  loadedById      String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  createdBy User?               @relation("DispatchOrderCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  loadedBy  User?               @relation("DispatchOrderLoader", fields: [loadedById], references: [id], onDelete: SetNull)
+  gateEntry GateEntry?          @relation(fields: [gateEntryId], references: [id], onDelete: SetNull)
+  lines     DispatchOrderLine[]
+
+  @@index([status])
+  @@index([customerName])
+  @@index([gateEntryId])
+  @@index([createdById])
+  @@index([dispatchedAt])
+  @@index([createdAt])
+}
+
+model DispatchOrderLine {
+  id              String   @id @default(cuid())
+  dispatchOrderId String
+  inventoryItemId String
+  orderedQty      Float
+  pickedQty       Float    @default(0)
+  loadedQty       Float    @default(0)
+  unit            String   @default("bags")
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  dispatchOrder DispatchOrder        @relation(fields: [dispatchOrderId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem        @relation("ItemDispatchLines", fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  allocations   DispatchAllocation[]
+
+  @@index([dispatchOrderId])
+  @@index([inventoryItemId])
+}
+
+model DispatchAllocation {
+  id                  String                   @id @default(cuid())
+  dispatchOrderLineId String
+  finishedGoodsLotId  String
+  allocatedQty        Float
+  loadedQty           Float                    @default(0)
+  status              DispatchAllocationStatus @default(ALLOCATED)
+  notes               String?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+
+  dispatchOrderLine DispatchOrderLine @relation(fields: [dispatchOrderLineId], references: [id], onDelete: Cascade)
+  finishedGoodsLot  FinishedGoodsLot  @relation("FinishedGoodsAllocations", fields: [finishedGoodsLotId], references: [id], onDelete: Restrict)
+
+  @@index([dispatchOrderLineId])
+  @@index([finishedGoodsLotId])
+  @@index([status])
+}
+
+// ==========================================
+// Tape Plant (Kathua Plant v1.1)
+// ==========================================
+
+model TapePlantPlan {
+  id              String   @id @default(cuid())
+  date            String   // YYYY-MM-DD
+  shiftId         String
+  recipeQuality   String   // Internal codes e.g. "S1", "HC" preserved as plant uses them
+  tapeType        String?  // "PP" | "LPP"
+  rpMode          String   @default("WITH_RP") // "WITH_RP" | "WITHOUT_RP"
+  denier          Float?
+  tapeWidth       Float?
+  strength        Float?
+  eloPercent      Float?
+  bobbinMarking   String?
+  colour          String?
+  spacerSize      String?
+  requiredAsh     Float?
+  ashPercent      Float?
+  plannedQtyKg    Float    @default(0)
+  omega           String?
+  vistPercent     Float?
+  remarks         String?
+  materials       Json     @default("[]") // Array of { material, quantity, percentage }
+  isDayNight      Boolean  @default(false) // Whether this plan entry spans across Day + Night (2 shifts)
+  status          String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  approvedBy      String?
+  approvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime @updatedAt
+
+  shift Shift @relation(fields: [shiftId], references: [id])
+
+  @@index([date, shiftId])
+  @@index([date])
+  @@index([shiftId])
+  @@index([isDayNight])
+  @@index([status])
+  @@index([status, date])
+}
+
+model TapePlantTemperatureReading {
+  id             String   @id @default(cuid())
+  date           String   // YYYY-MM-DD
+  shiftId        String
+  time           String   // e.g. "12:00", "14:00"
+  operatorName   String?
+  operatorId     String?
+  photoUrl       String?
+  b1             Float?
+  b2             Float?
+  b3             Float?
+  b4             Float?
+  b5             Float?
+  b6             Float?
+  b7             Float?
+  screenChanger  Float?
+  ad1            Float?
+  ad2            Float?
+  meltPump       Float?
+  d1             Float?
+  d2             Float?
+  d3             Float?
+  d4             Float?
+  d5             Float?
+  d6             Float?
+  d7             Float?
+  meltTemp       Float?
+  h1             Float?
+  h2             Float?
+  housingWater   Float?
+  hotAirTemp     Float?
+  status         String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  remarks        String?
+  approvedBy     String?
+  approvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  shift Shift @relation(fields: [shiftId], references: [id])
+
+  @@index([date, shiftId])
+  @@index([status])
+  @@index([status, date])
+  @@index([createdAt])
+}
+
+model TelemetryTimeSlotUnlock {
+  id          String   @id @default(cuid())
+  module      String   // e.g. "TAPE_PLANT_TEMPERATURE", "TAPE_PLANT_DRIVE"
+  date        String   // YYYY-MM-DD
+  shiftId     String
+  timeSlot    String   // e.g. "08:00", "10:00"
+  unlockedAt  DateTime @default(now())
+  unlockedBy  String?  // Name or ID of user who authorized unlock
+  notes       String?
+
+  @@unique([module, date, shiftId, timeSlot])
+  @@index([module, date, shiftId])
+}
+
+model TapePlantDriveParameter {
+  id              String   @id @default(cuid())
+  date            String   // YYYY-MM-DD
+  shiftId         String
+  time            String   // e.g. "12:00", "14:00"
+  operatorName    String?
+  operatorId      String?
+  photoUrl        String?
+  extruderRpm     Float?
+  meltPumpRpm     Float?
+  takeUpMpm       Float?
+  nipRollMpm      Float?
+  isuMpm          Float?
+  pauMpm          Float?
+  stretchingMpm   Float?
+  annealingMpm    Float?
+  stretchingRatio Float?
+  meltPressureP1  Float?
+  meltPressureP2  Float?
+  meltPressureP3  Float?
+  waterBath       Float?
+  colour          String?
+  denier          Float?
+  tapeWidth       Float?
+  strength        Float?
+  eloPercent      Float?
+  spacerWidth     Float?
+  numberOfTape    Int?
+  status          String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  remarks         String?
+  approvedBy      String?
+  approvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  shift Shift @relation(fields: [shiftId], references: [id])
+
+  @@index([date, shiftId])
+  @@index([status])
+  @@index([status, date])
+  @@index([createdAt])
+}
+
+model TapePlantRawMaterial {
+  id             String   @id @default(cuid())
+  date           String   // YYYY-MM-DD
+  shiftId        String
+  operatorName   String?
+  operatorId     String?
+  photoUrl       String?
+  material       String   // PP, CC, MB, RP1, RP2, HD RP, TPT, etc.
+  grade          String?
+  openingStock   Float    @default(0)
+  received       Float    @default(0)
+  total          Float    @default(0)
+  consumption    Float    @default(0)
+  closingStock   Float    @default(0)
+  settingPercent Float?
+  actualPercent  Float?
+  wastage        Float?
+  status         String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  remarks        String?
+  approvedBy     String?
+  approvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  shift Shift @relation(fields: [shiftId], references: [id])
+
+  @@index([date, shiftId])
+  @@index([status])
+  @@index([status, date])
+  @@index([createdAt])
+}
+
+model TapePlantPostProduction {
+  id                 String   @id @default(cuid())
+  date               String   // YYYY-MM-DD
+  shiftId            String
+  operatorName       String?
+  operatorId         String?
+  recipeQuality      String?
+  plannedProductionKg Float   @default(0)
+  productionDoneKg   Float    @default(0)
+  gapKg              Float    @default(0)
+  wasteKg            Float    @default(0)
+  wastePercent       Float?
+  netProductionKg    Float    @default(0)
+  entries            Json     @default("[]") // Array of per-recipe outputs: { id, planId, recipeQuality, plannedProductionKg, productionDoneKg, gapKg, wasteKg, wastePercent, netProductionKg, remarks }
+  qualityChecks      Json      @default("[]") // Array of { time, colour, denier, width, strength, eloPercent, spacerWidth, remarks }
+  breakdownMinutes   Int       @default(0) // Machine breakdown/downtime in minutes (deducted from 12h/720m shift)
+  breakdownReason    String?   // Breakdown reason / downtime remarks
+  status             String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  remarks            String?
+  approvedBy         String?
+  approvedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  shift Shift @relation(fields: [shiftId], references: [id])
+
+  @@unique([date, shiftId])
+  @@index([date])
+  @@index([shiftId])
+  @@index([status])
+}
+
+model TapePlantBobbinIssue {
+  id             String   @id @default(cuid())
+  slipNumber     String   @unique // e.g. "TP-ISS-20260926-0001"
+  date           String   // YYYY-MM-DD
+  shiftId        String?
+  shiftName      String?  // e.g. "Day Shift", "Night Shift", "Shift A"
+  recipeQuality  String   // Quality Name / Recipe Code e.g. "AMB/PP/WH/500/76/S1"
+  loomNumber     Int?     // Circular Loom Machine Number (e.g. 1 to 91 or primary loom)
+  loomIdentifier String?  // Optional custom loom label e.g. "Looms #03, #07, #14"
+  loomAllocations Json?   // Array of { loomNumber: number, loomIdentifier?: string, crateCount: number, bobbinCount: number, weightKg: number, remarks?: string }
+  crateCount     Float    // Total Number of crates issued
+  bobbinCount    Float    // Total Computed: crateCount * 8
+  weightKg       Float    // Total Computed: crateCount * 12.8
+  issuedBy       String?  // Name or ID of Tape Plant issuer/operator
+  receivedBy     String?  // Name or ID of Loom receiver/operator
+  remarks        String?
+  status         String   @default("ISSUED") // "ISSUED" | "CANCELLED"
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  shift Shift? @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+
+  @@index([date])
+  @@index([shiftId])
+  @@index([recipeQuality])
+  @@index([loomNumber])
+  @@index([slipNumber])
+  @@index([status])
+}
+
+model QualityMaster {
+  id                 String   @id @default(cuid())
+  qualityId          String   @unique // e.g. "Q001", "Q002"
+  code               String   @unique // Canonical quality code e.g. "AMB/PP/Y/500/76/S1"
+  aliases            String[] @default([]) // Known spelling variants mapped to this Quality
+  vendor             String?
+  tapeType           String   @default("PP") // "PP" | "LPP" | "HDPE" | "SCRAP"
+  denier             Float?
+  tapeWidth          Float?
+  strength           Float?
+  eloPercent         Float?
+  colour             String?
+  colorGroup         String?
+  bobbinMarking      String?
+  spacerSize         Float?
+  reedSpaceCm        Float?
+  mesh               String?
+  requiredAsh        Float?
+  permissibleFabAsh  Float?
+  permissibleTapeAsh Float?
+  remarks            String?
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  recipes              TapePlantRecipe[]
+  loomMappings         LoomMachineMapping[]
+  partyLinks           PartyQualityMapping[]
+  partyPrintingDetails PartyPrintingDetail[]
+
+  @@index([qualityId])
+  @@index([code])
+  @@index([tapeType])
+  @@index([isActive])
+}
+
+model PartyMaster {
+  id          String   @id @default(cuid())
+  partyCode   String   @unique // e.g. "PTY-001"
+  partyName   String   // e.g. "Ultratech"
+  destination String   // e.g. "Roorkee", "Jalandhar"
+  displayName String   // e.g. "Ultratech - Roorkee"
+  remarks     String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  qualityLinks    PartyQualityMapping[]
+  printingDetails PartyPrintingDetail[]
+
+  @@unique([partyName, destination])
+  @@index([partyName])
+  @@index([destination])
+  @@index([isActive])
+}
+
+model PartyQualityMapping {
+  id                   String        @id @default(cuid())
+  partyId              String
+  qualityMasterId      String
+  party                PartyMaster   @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  qualityMaster        QualityMaster @relation(fields: [qualityMasterId], references: [id], onDelete: Cascade)
+  grade                String?
+  drumSize             String?
+  targetProductionMtrs Float?
+  remarks              String?
+  isActive             Boolean       @default(true)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  @@unique([partyId, qualityMasterId])
+  @@index([partyId])
+  @@index([qualityMasterId])
+  @@index([isActive])
+}
+
+model TapePlantRecipe {
+  id                   String         @id @default(cuid())
+  qualityMasterId      String?
+  qualityMaster        QualityMaster? @relation(fields: [qualityMasterId], references: [id], onDelete: SetNull)
+  code                 String         @unique // e.g. "AMB-NVCO/LPP/WHT/500/64/S1"
+  vendor               String?  // e.g. "ADANI", "CCI", "UTCL", "WONDER"
+  tapeType             String   // "PP" | "LPP" | "HDPE"
+  rpMode               String   @default("WITH_RP") // "WITH_RP" | "WITHOUT_RP"
+  denier               Float?
+  tapeWidth            Float?
+  strength             Float?
+  eloPercent           Float?
+  bobbinMarking        String?
+  colour               String?
+  spacerSize           Float?
+  requiredAsh          Float?
+  ashPercent           Float?
+  permissibleFabAsh    Float?
+  permissibleTapeAsh   Float?
+  ppPercent            Float?
+  ccPercent            Float?
+  ldpePercent          Float?
+  mbPercent            Float?
+  rp1Percent           Float?
+  rp2Percent           Float?
+  hdrpPercent          Float?
+  omega                Float?
+  vistamaxPercent      Float?
+  tptPercent           Float?
+  tptFillerPercent     Float?
+  totalPercent         Float?   @default(100)
+  withRpComposition    Json?    // Dual profile: full WITH RP blend + ash
+  withoutRpComposition Json?    // Dual profile: full WITHOUT RP blend + ash
+  defaultQtyKg         Float?
+  colorGroup           String?  // "Yellow" | "White" | "Light Green" | "Dark Green" | "Grey" | "Dark Blue" | "Light Blue"
+  recipeGroup          String?  // Shared recipe family e.g. "860D PP Family", "900D LPP White"
+  copiedFromCode       String?  // Reference to source recipe code if copied/cloned
+  remarks              String?
+  isActive             Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([qualityMasterId])
+  @@index([code])
+  @@index([vendor])
+  @@index([tapeType])
+  @@index([colorGroup])
+  @@index([recipeGroup])
+  @@index([isActive])
+}
+
+model Operator {
+  id              String   @id @default(cuid())
+  name            String
+  code            String?  @unique
+  section         String   // e.g. "TAPE_PLANT", "LOOM", "LAMINATION", "PRINTING", "CUTTING", "FINISHING", "RECYCLING", "MAINTENANCE", "QUALITY_CONTROL", "ALL"
+  sectionName     String?  // Human-readable section label e.g., "Tape Plant", "Loom Section"
+  phone           String?
+  shiftPreference String?  // "A", "B", "C", "GENERAL", "ALL"
+  designation     String?  // e.g. "Senior Operator", "Operator", "Technician", "Helper"
+  notes           String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([section, isActive])
+  @@index([name])
+  @@index([isActive])
+}
+
+model LoomMachineMapping {
+  id                String         @id @default(cuid())
+  qualityMasterId   String?
+  qualityMaster     QualityMaster? @relation(fields: [qualityMasterId], references: [id], onDelete: SetNull)
+  qualityCode       String         @unique // Quality / Recipe code e.g. "wOND/LPP/WH/500/67/S1"
+  tapePlantRecipeId String?        // Optional reference to TapePlantRecipe
+  colorGroup      String?  // "Yellow" | "White" | "Light Green" | "Dark Green" | "Grey" | "Dark Blue" | "Light Blue"
+  colour          String?  // e.g. "WHITE", "YELLOW", "MIX", "ORANGE", "WH+RED"
+  denier          Float?   // e.g. 900, 850, 700, 840, 860
+  tapeWidth       Float?   // e.g. 2.45, 3.00
+  bobbinMarking   String?  // e.g. "RED", "Black", "GREEN", "RED/GRN/YL"
+  loomNumbers     Int[]    // Array of assigned integer loom numbers e.g. [6, 7, 8, 12, 14, 16...]
+  totalLooms      Int      @default(0) // Count of looms assigned
+  allocationDate  String?  // Target allocation date YYYY-MM-DD
+  activeShifts    String[] @default([]) // Array of assigned shifts e.g. ["Day Shift", "Night Shift"]
+  reedSpaceCm     Float?   // e.g. 48, 50, 54, 60, 67
+  mesh            String?  // e.g. "10x10", "12x12"
+  targetPpm       Int?     // Target Picks Per Minute e.g. 850, 900
+  remarks         String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([qualityMasterId])
+  @@index([qualityCode])
+  @@index([colorGroup])
+  @@index([allocationDate])
+  @@index([isActive])
+}
+
+model LoomChangeover {
+  id                String   @id @default(cuid())
+  loomNumber        Int      @unique // Circular Loom Machine number 1-91
+  currentQuality    String?
+  currentColor      String?
+  currentColorGroup String?
+  currentDenier     Float?
+  currentReedSpace  Float?
+  currentBobbinMark String?
+  currentMesh       String?
+
+  nextQualityCode   String?
+  nextColor         String?
+  nextColorGroup    String?
+  nextDenier        Float?
+  nextReedSpace     Float?
+  nextBobbinMark    String?
+  nextMesh          String?
+
+  sequence          Int      @default(0) // 1, 2, 3...
+  status            String   @default("PENDING") // PENDING, SCHEDULED, IN_PROGRESS, COMPLETED, CANCELLED
+  targetDate        String?  // YYYY-MM-DD
+  targetShiftId     String?
+  targetShiftName   String?
+  remarks           String?
+  updatedBy         String?
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([loomNumber])
+  @@index([status])
+  @@index([sequence])
+}
+
+model LoomReadingSheet {
+  id                        String             @id @default(cuid())
+  date                      String             // YYYY-MM-DD
+  shiftName                 String             // "Shift A", "Shift B", "Day Shift", "Night Shift"
+  shiftId                   String?            // Optional ID of shift
+  shiftHours                Int                @default(12)
+  timeSlots                 String[]           @default(["10:00", "12:00", "02:00", "04:00", "06:00", "08:00"])
+  initialTimeSlot           String             @default("08:00")
+  preparedBy                String?
+  checkedBy                 String?
+  approvedBy                String?
+  approvedAt                DateTime?
+  totalLoomProductionMeters Float              @default(0)
+  totalLoomProductionKg     Float              @default(0)
+  totalWastageKg            Float              @default(0)
+  runningLoomsCount         Int                @default(0)
+  idleLoomsCount            Int                @default(0)
+  averageEfficiency         Float?             @default(0)
+  totalBreakdownMins        Int?               @default(0)
+  remarks                   String?
+  status                    String             @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  entries                   LoomReadingEntry[]
+  createdAt                 DateTime           @default(now())
+  updatedAt                 DateTime           @updatedAt
+
+  @@unique([date, shiftName])
+  @@index([date])
+  @@index([shiftName])
+  @@index([status])
+}
+
+model LoomReadingEntry {
+  id              String           @id @default(cuid())
+  sheetId         String
+  sheet           LoomReadingSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  loomNumber      Int              // 1 to 91
+  rowSequence     Int              @default(1) // 1 for primary row, 2+ for changeover split rows
+  operatorName    String?
+  size            String?          // e.g. "480", "500", "485"
+  denier          String?          // e.g. "850", "1000"
+  qualityType     String?          // e.g. "Mahal/LPP/W", "UTCL/LPP/Y/67"
+  initialReading  Float?           // Initial meter reading (e.g. 7220)
+  r1Reading       Float?           // 10:00 meter reading
+  r1Prod          Float?           // Calculated 10:00 production (meters)
+  r2Reading       Float?           // 12:00 meter reading
+  r2Prod          Float?           // Calculated 12:00 production (meters)
+  r3Reading       Float?           // 02:00 meter reading
+  r3Prod          Float?           // Calculated 02:00 production (meters)
+  r4Reading       Float?           // 04:00 meter reading
+  r4Prod          Float?           // Calculated 04:00 production (meters)
+  r5Reading       Float?           // 06:00 meter reading
+  r5Prod          Float?           // Calculated 06:00 production (meters)
+  r6Reading       Float?           // 08:00 (End) meter reading
+  r6Prod          Float?           // Calculated 08:00 production (meters)
+  totalProduction Float?           @default(0) // Total shift production (meters)
+  breakdownReason String?          // e.g. "Change Over", "Power Cut", "Full Maintenance", "Shuttle Mount", "Operator Shortage", "Full Shut Down", "Bobbin Shortage"
+  breakdownMinutes Int?            @default(0) // Downtime duration in minutes
+  changeoverTargetQuality String?  // Target quality selected when breakdownReason is "Change Over"
+  efficiencyPct   Float?           @default(0) // Calculated Efficiency %
+  status          String           @default("RUNNING") // "RUNNING" | "STOP" | "CLEANING" | "CHANGEOVER"
+  remarks         String?          // e.g. "STOP", "Cleaning", "Winder emery cheese"
+  photoUrl        String?          // Physical meter counter evidence photo URL
+  intervalPhotos  Json?            // Interval-specific meter photos mapping: { "10:00": url, ... }
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@unique([sheetId, loomNumber, rowSequence])
+  @@index([loomNumber])
+  @@index([status])
+}
+
+model LoomRollCuttingReport {
+  id                    String                 @id @default(cuid())
+  date                  String                 // YYYY-MM-DD
+  shiftName             String                 // "Day Shift", "Night Shift", "Shift A", "Shift B"
+  supervisorName        String?                // Floor supervisor
+  supervisorId          String?                // Optional reference to Supervisor master
+  preparedBy            String?                // User email / name
+  checkedBy             String?
+  approvedBy            String?
+  approvedAt            DateTime?
+  totalRollsCount       Int                    @default(0)
+  totalMeters           Float                  @default(0)
+  totalGrossWtKg        Float                  @default(0)
+  totalTareWtKg         Float                  @default(0)
+  totalNettWtKg         Float                  @default(0)
+  averageWeightPerMeter Float?                 @default(0) // (totalNettWtKg * 1000) / totalMeters in g/m
+  status                String                 @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  remarks               String?
+  entries               LoomRollCuttingEntry[]
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  @@unique([date, shiftName])
+  @@index([date])
+  @@index([shiftName])
+  @@index([supervisorName])
+  @@index([status])
+}
+
+model LoomRollCuttingEntry {
+  id                String                @id @default(cuid())
+  reportId          String
+  report            LoomRollCuttingReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  sequence          Int                   @default(1) // S.No (1, 2, 3...)
+  rollNumber        String                // e.g. "CT-14376", "DT-14377"
+  loomNumber        Int                   // e.g. 4, 2, 3, 68...
+  size              String?               // Fabric width e.g. "490", "500", "485"
+  qualityType       String                // e.g. "Mahal/LPP/W", "UTCL/LPP/Y/67"
+  initialReading    Float                 // Loom meter counter start
+  finalReading      Float                 // Loom meter counter end / cut point
+  meter             Float                 @default(0) // Calculated: finalReading - initialReading
+  grossWeightKg     Float                 @default(0) // Gross scale weight in kg
+  tareWeightKg      Float                 @default(1.2) // Empty core weight in kg
+  nettWeightKg      Float                 @default(0) // Gross - Tare
+  avgWeightPerMeter Float?                @default(0) // (nettWeightKg * 1000) / meter in g/m
+  supervisorSign    String?               // Name / Initials
+  remarks           String?
+  contractor        String?               // Contractor / Labour Agency name
+  photoUrl          String?               // Scale reading / physical roll evidence photo URL
+  productionRollId  String?               // Reference to ProductionRoll if synced to central roll stock
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  @@index([rollNumber])
+  @@index([loomNumber])
+  @@index([qualityType])
+  @@index([contractor])
+  @@index([supervisorSign])
+}
+
+model Contractor {
+  id            String   @id @default(cuid())
+  name          String
+  code          String?  @unique // e.g. "CON-001"
+  contactPerson String?
+  phone         String?
+  email         String?
+  address       String?
+  section       String   @default("LOOM") // e.g. "LOOM", "TAPE_PLANT", "FINISHING", "ALL"
+  notes         String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([name])
+  @@index([section, isActive])
+  @@index([isActive])
+}
+
+model Supervisor {
+  id              String   @id @default(cuid())
+  name            String
+  code            String?  @unique // e.g. "SUP-001"
+  department      String   @default("LOOM") // e.g. "LOOM", "TAPE_PLANT", "FINISHING", "ALL"
+  phone           String?
+  email           String?
+  shiftPreference String?  // e.g. "Day Shift", "Night Shift", "ALL"
+  notes           String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([name])
+  @@index([department, isActive])
+  @@index([isActive])
+}
+
+model LaminationProductionReport {
+  id                  String                      @id @default(cuid())
+  date                String                      // YYYY-MM-DD
+  shiftName           String                      // "Day Shift", "Night Shift", etc.
+  operatorName        String?
+  operatorId          String?
+  contractorName      String?
+  contractorId        String?
+  helperCount         Int                         @default(0) // No. of Helper
+  supervisorName      String?
+  status              String                      @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy          String?
+  approvedAt          DateTime?
+  remarks             String?
+  breakdownMinutes    Int                         @default(0)
+  breakdownReason     String?
+  totalRollMtrs       Float                       @default(0)
+  totalNetWtBefore    Float                       @default(0)
+  avgWtBefore         Float?                      @default(0)
+  totalProductionMtrs Float                       @default(0)
+  totalNetWtAfter     Float                       @default(0)
+  totalWeightDiffKg   Float                       @default(0)
+  avgWtAfter          Float?                      @default(0)
+  avgCoating          Float?                      @default(0)
+  entries             LaminationProductionEntry[]
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+
+  @@unique([date, shiftName])
+  @@index([date])
+  @@index([shiftName])
+  @@index([status])
+}
+
+model LaminationProductionEntry {
+  id                     String                     @id @default(cuid())
+  reportId               String
+  report                 LaminationProductionReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  sequence               Int                        @default(1)
+  quality                String                     // e.g. "NUVOCO SI", "UlCL YL SI", "White VIP"
+  size                   String?                    // e.g. "500"
+  loomNumber             Int                        // e.g. 88, 41, 51
+  rollNumber             String                     // e.g. "DI13614"
+  rollMeter              Float                      @default(0) // Roll Mtr. from roll stock
+  netWeightBefore        Float                      @default(0) // Net Wt. from roll stock in kg
+  avgWeightBefore        Float                      @default(0) // Avg Wt. from roll stock in g/m: (netWeightBefore / rollMeter) * 1000
+  productionMeter        Float                      @default(0) // Production in mtrs entered by operator
+  netWeightAfter         Float                      @default(0) // Net Wt. after prod in kg
+  weightDiffKg           Float                      @default(0) // netWeightAfter - netWeightBefore in kg
+  avgWeightAfter         Float                      @default(0) // (netWeightAfter / productionMeter) * 1000 in g/m
+  coating                Float                      @default(0) // ((netWeightAfter - netWeightBefore) / productionMeter) * 1000 in g/m
+  remarks                String?
+  loomRollCuttingEntryId String?
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+
+  @@index([reportId])
+  @@index([rollNumber])
+  @@index([quality])
+  @@index([loomNumber])
+}
+
+model LaminationRawMaterial {
+  id         String   @id @default(cuid())
+  name       String   // e.g. "PP Granules", "LDPE Granules", "White Masterbatch"
+  code       String?  // e.g. "PP-01", "LD-01"
+  percentage Float    // Standard recipe usage percentage e.g. 60.0
+  unit       String   @default("kg")
+  sequence   Int      @default(0)
+  isActive   Boolean  @default(true)
+  remarks    String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([isActive])
+  @@index([sequence])
+}
+
+model LaminationRawMaterialReport {
+  id             String                             @id @default(cuid())
+  date           String                             // YYYY-MM-DD
+  shiftName      String                             // "Day Shift", "Night Shift", etc.
+  materialType   String                             @default("BODY") // "BODY" | "PATCH"
+  operatorName   String?
+  operatorId     String?
+  supervisorName String?
+  manualTotalKg  Float                              @default(0)
+  machineTotalKg Float                              @default(0)
+  diffTotalKg    Float                              @default(0)
+  status         String                             @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy     String?
+  approvedAt     DateTime?
+  remarks        String?
+  entries        LaminationRawMaterialReportEntry[]
+  createdAt      DateTime                           @default(now())
+  updatedAt      DateTime                           @updatedAt
+
+  @@unique([date, shiftName, materialType])
+  @@index([date])
+  @@index([shiftName])
+  @@index([materialType])
+  @@index([status])
+}
+
+model LaminationRawMaterialReportEntry {
+  id            String                      @id @default(cuid())
+  reportId      String
+  report        LaminationRawMaterialReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  rawMaterialId String?                     // Optional link to LaminationRawMaterial master
+  materialName  String                      // Name of material e.g. "PP Granules"
+  percentage    Float                       // Percentage at time of entry e.g. 60.0
+  manualKg      Float                       @default(0) // (manualTotalKg * percentage) / 100
+  machineKg     Float                       @default(0) // Editable machine meter/hopper reading
+  diffKg        Float                       @default(0) // manualKg - machineKg
+  sequence      Int                         @default(0)
+  remarks       String?
+  createdAt     DateTime                    @default(now())
+  updatedAt     DateTime                    @updatedAt
+
+  @@index([reportId])
+  @@index([materialName])
+}
+
+model LaminationWastageReport {
+  id                String   @id @default(cuid())
+  date              String   // YYYY-MM-DD
+  shiftName         String   // "Day Shift", "Night Shift", etc.
+  operatorName      String?
+  operatorId        String?
+  contractorName    String?
+  contractorId      String?
+  supervisorName    String?
+  rawMaterialUsedKg Float    @default(0) // Base Qty for Lumps (pulled from Raw Material Manual Total)
+  lumpsWastageKg    Float    @default(0) // Manual input
+  lumpsWastagePct   Float    @default(0) // (lumpsWastageKg / rawMaterialUsedKg) * 100
+  fabricNetWeightKg Float    @default(0) // Base Qty for Fabric (pulled from Production Sheet totalNetWtBefore)
+  fabricWastageKg   Float    @default(0) // Manual input
+  fabricWastagePct  Float    @default(0) // (fabricWastageKg / fabricNetWeightKg) * 100
+  totalBaseKg       Float    @default(0) // rawMaterialUsedKg + fabricNetWeightKg
+  totalWastageKg    Float    @default(0) // lumpsWastageKg + fabricWastageKg
+  totalWastagePct   Float    @default(0) // (totalWastageKg / totalBaseKg) * 100
+  status            String   @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy        String?
+  approvedAt        DateTime?
+  remarks           String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([date, shiftName])
+  @@index([date])
+  @@index([shiftName])
+  @@index([status])
+}
+
+model PrintingDailyReport {
+  id                  String                     @id @default(cuid())
+  date                String                     // YYYY-MM-DD
+  shiftName           String                     // "Day Shift", "Night Shift", etc.
+  machineNo           String                     @default("Machine-1") // "Machine-1", "Machine-2", etc.
+  companyName         String?                    @default("FLEXICOM INDUSTRIES PVT. LIMITED")
+  unitName            String?                    @default("Unit-1")
+  operatorName        String?
+  operatorId          String?
+  supervisorName      String?
+  status              String                     @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy          String?
+  approvedAt          DateTime?
+  remarks             String?
+  totalRolls          Int                        @default(0)
+  totalProductionMtrs Float                      @default(0)
+  totalNetWt          Float                      @default(0)
+  avgWeightGsm        Float?                     @default(0) // (totalNetWt / totalProductionMtrs) * 1000
+  totalPrintMtrs      Float                      @default(0)
+  varianceMtrs        Float                      @default(0) // totalPrintMtrs - totalProductionMtrs
+  efficiencyPercent   Float                      @default(0) // (totalPrintMtrs / totalProductionMtrs) * 100
+  entries             PrintingDailyReportEntry[]
+  createdAt           DateTime                   @default(now())
+  updatedAt           DateTime                   @updatedAt
+
+  @@unique([date, shiftName, machineNo])
+  @@index([date])
+  @@index([shiftName])
+  @@index([machineNo])
+  @@index([status])
+}
+
+model PrintingDailyReportEntry {
+  id                   String              @id @default(cuid())
+  reportId             String
+  report               PrintingDailyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  sequence             Int                 @default(1)
+  companyName          String?             // Company Name e.g. "Ambuja", "UltraTech"
+  unitName             String?             // Unit Name e.g. "Ropar", "Unit-1"
+  grade                String?             // Grade e.g. "PPC", "OPC"
+  targetProductionMtrs Float?              // Target Production (in metre)
+  drumSize             String?             // Drum Size / Cut Length e.g. "20mm", "380mm"
+  quality              String              // e.g. "Ambuja", "Ambuja PPC", "T Rapan Yellow", "Rady"
+  rollNumber           String              // e.g. "D14332", "D14339"
+  loomNumber           String              // e.g. "42 S1", "68 S1"
+  productionMeter      Float               @default(0) // Production in Metre
+  netWeight            Float               @default(0) // Net Wt. in kg
+  avgWeight            Float               @default(0) // Avg. = (netWeight / productionMeter) * 1000 in g/m
+  printMeter           Float               @default(0) // Print in Metre
+  remarks              String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@index([reportId])
+  @@index([companyName])
+  @@index([rollNumber])
+  @@index([quality])
+  @@index([loomNumber])
+}
+
+model PartyPrintingDetail {
+  id                   String         @id @default(cuid())
+  partyMasterId        String?
+  qualityMasterId      String?
+  partyMaster          PartyMaster?   @relation(fields: [partyMasterId], references: [id], onDelete: SetNull)
+  qualityMaster        QualityMaster? @relation(fields: [qualityMasterId], references: [id], onDelete: SetNull)
+  companyName          String         // Company / Party Name e.g. "Ambuja", "UltraTech"
+  unitName             String?  // Unit Name e.g. "Ropar", "Unit-1"
+  grade                String?  // Grade e.g. "PPC", "OPC"
+  drumSize             String?  // Drum Size / Cut Length e.g. "20mm", "380mm"
+  targetProductionMtrs Float?   // Target Production (in metre)
+  quality              String?  // Default / Associated Quality
+  remarks              String?
+  isActive             Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([partyMasterId])
+  @@index([qualityMasterId])
+  @@index([companyName])
+  @@index([unitName])
+  @@index([grade])
+  @@index([drumSize])
+  @@index([isActive])
+}
+
+model PrintingRawMaterial {
+  id               String   @id @default(cuid())
+  name             String   @unique // e.g. "Solvent Ink Red", "Black Ink", "Ethyl Acetate (Solvent)"
+  code             String?  @unique // e.g. "INK-RED", "SOLV-EA"
+  category         String   @default("INK") // "INK" | "SOLVENT" | "ADDITIVE"
+  unit             String   @default("LITRE") // "LITRE" | "KG"
+  conversionFactor Float    @default(0.82) // 1 Litre = 0.82 Kg
+  defaultRatio     Float?   // Standard mix ratio or percentage
+  targetMileage    Float?   // Expected metres per kg
+  remarks          String?
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([name])
+  @@index([category])
+  @@index([isActive])
+}
+
+model PrintingRawMaterialReport {
+  id                 String                             @id @default(cuid())
+  date               String                             // YYYY-MM-DD
+  shiftName          String                             // "Day Shift", "Night Shift", etc.
+  machineNo          String                             @default("Machine-1") // "Machine-1", "Machine-2"
+  operatorName       String?
+  operatorId         String?
+  supervisorName     String?
+  totalPrintMtrs     Float                              @default(0) // Printed meters for mileage calculation
+  totalConsumedLitre Float                              @default(0) // Total ink/solvent in Litres
+  totalConsumedKg    Float                              @default(0) // Total in Kg
+  overallMileage     Float                              @default(0) // totalPrintMtrs / totalConsumedKg
+  status             String                             @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy         String?
+  approvedAt         DateTime?
+  remarks            String?
+  entries            PrintingRawMaterialReportEntry[]
+  createdAt          DateTime                           @default(now())
+  updatedAt          DateTime                           @updatedAt
+
+  @@unique([date, shiftName, machineNo])
+  @@index([date])
+  @@index([shiftName])
+  @@index([machineNo])
+  @@index([status])
+}
+
+model PrintingRawMaterialReportEntry {
+  id               String                    @id @default(cuid())
+  reportId         String
+  report           PrintingRawMaterialReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  rawMaterialId    String?                   // Optional link to PrintingRawMaterial master
+  materialName     String                    // Material name e.g. "Solvent Ink Red"
+  unit             String                    @default("LITRE") // "LITRE" or "KG"
+  consumedLitre    Float                     @default(0)
+  conversionFactor Float                     @default(0.82)
+  consumedKg       Float                     @default(0) // consumedLitre * conversionFactor (or direct kg)
+  ratioPercent     Float                     @default(0) // (consumedKg / totalConsumedKg) * 100
+  mileage          Float                     @default(0) // totalPrintMtrs / consumedKg
+  sequence         Int                       @default(0)
+  remarks          String?
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+
+  @@index([reportId])
+  @@index([materialName])
+}
+
+model PrintingWastageReport {
+  id                       String   @id @default(cuid())
+  date                     String   // YYYY-MM-DD
+  shiftName                String   // "Day Shift", "Night Shift", etc.
+  machineNo                String   @default("Machine-1") // "Machine-1", "Machine-2"
+  operatorName             String?
+  operatorId               String?
+  supervisorName           String?
+  totalProductionMtrs      Float    @default(0) // Printed meters for context
+  totalProductionKg        Float    @default(0) // Base Fabric net weight in kg from daily report
+  laminationFabricWasteKg  Float    @default(0) // Lamination fabric waste in kg
+  laminationFabricWastePct Float    @default(0) // (laminationFabricWasteKg / totalProductionKg) * 100
+  printFabricWasteKg       Float    @default(0) // Print fabric waste in kg
+  printFabricWastePct      Float    @default(0) // (printFabricWasteKg / totalProductionKg) * 100
+  totalWastageKg           Float    @default(0) // laminationFabricWasteKg + printFabricWasteKg
+  totalWastagePct          Float    @default(0) // (totalWastageKg / totalProductionKg) * 100
+  status                   String   @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy               String?
+  approvedAt               DateTime?
+  remarks                  String?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  @@unique([date, shiftName, machineNo])
+  @@index([date])
+  @@index([shiftName])
+  @@index([machineNo])
+  @@index([status])
+}
+
+model ConvertexDailyReport {
+  id                  String                      @id @default(cuid())
+  date                String                      // YYYY-MM-DD
+  shiftName           String                      // "Day Shift", "Night Shift", etc.
+  machineNo           String                      @default("Convertex-1") // "Convertex-1", "Convertex-2", etc.
+  companyName         String?                     @default("FLEXICOM INDUSTRIES PVT. LIMITED, KATHUA")
+  unitName            String?                     @default("Unit-1")
+  operatorName        String?
+  operatorId          String?
+  supervisorName      String?
+  status              String                      @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy          String?
+  approvedAt          DateTime?
+  remarks             String?
+  totalRolls          Int                         @default(0)
+  totalRollMtr        Float                       @default(0)
+  totalNetWt          Float                       @default(0)
+  avgWeightGsm        Float?                      @default(0) // (totalNetWt / totalRollMtr) * 1000
+  totalProductionPcs  Float                       @default(0) // Total bags / sacks produced
+  totalProductionKg   Float?                      @default(0) // Total bags produced in kg
+  totalCoverPatchOs   Float?                      @default(0) // Total Cover Patch OS
+  totalCoverPatchDs   Float?                      @default(0) // Total Cover Patch DS
+  totalValvePatch     Float?                      @default(0) // Total Valve Patch
+  totalTargetPcs      Float                       @default(0)
+  totalLoomWasteKg    Float                       @default(0)
+  totalLamWasteKg     Float                       @default(0)
+  totalPrintWasteKg   Float                       @default(0)
+  totalMachineWasteKg Float                       @default(0)
+  totalWastageKg      Float                       @default(0)
+  totalWastagePct     Float                       @default(0)
+  totalWastageMtdKg   Float                       @default(0)
+  entries             ConvertexDailyReportEntry[]
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+
+  @@unique([date, shiftName, machineNo])
+  @@index([date])
+  @@index([shiftName])
+  @@index([machineNo])
+  @@index([status])
+}
+
+model ConvertexDailyReportEntry {
+  id                   String               @id @default(cuid())
+  reportId             String
+  report               ConvertexDailyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  sequence             Int                  @default(1)
+  companyName          String?              // Company Name e.g. "Ambuja", "UltraTech"
+  unitName             String?              // Unit Name e.g. "Ropar", "Unit-1"
+  grade                String?              // Grade e.g. "PPC", "OPC"
+  targetProductionPcs  Float?               // Target Production (in pcs)
+  partyName            String?              // Party Name (legacy)
+  quality              String?              // Quality Name
+  rollNumber           String               // Roll No.
+  loomNumber           String?              // Loom No.
+  rollMtr              Float                @default(0) // Roll Mtr
+  netWeight            Float                @default(0) // Net Wt in kg
+  avgWeight            Float                @default(0) // Avg. = (netWeight / rollMtr) * 1000 in g/m
+  openingMeterReading  Float                @default(0) // Opening Meter Reading
+  closingMeterReading  Float                @default(0) // Closing Meter Reading
+  coverPatchOs         Float?               @default(0) // Cover Patch OS
+  coverPatchDs         Float?               @default(0) // Cover Patch DS
+  valvePatch           Float?               @default(0) // Valve Patch
+  productionPcs        Float                @default(0) // Production (In Pcs)
+  productionKg         Float?               @default(0) // Production (In Kg)
+  loomFabricWasteKg    Float                @default(0) // Loom Fabric Wastage (In Kg)
+  lamFabricWasteKg     Float                @default(0) // Lam Fabric Wastage (In Kg)
+  printFabricWasteKg   Float                @default(0) // Print Fabric Wastage (In Kg)
+  machineWasteKg       Float                @default(0) // Machine Wastage (In Kg)
+  totalWastageKg       Float                @default(0) // Total Wastage (In Kg)
+  totalWastagePct      Float                @default(0) // Total Wastage (%)
+  totalWastageMtdKg    Float                @default(0) // Total Wastage MTD (In Kg)
+  remarks              String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  @@index([reportId])
+  @@index([rollNumber])
+  @@index([quality])
+  @@index([partyName])
+  @@index([companyName])
+  @@index([loomNumber])
+}
+
+model ConvertexWastageReport {
+  id                     String                        @id @default(cuid())
+  date                   String                        // YYYY-MM-DD
+  shiftName              String                        // "Day Shift", "Night Shift", etc.
+  machineNo              String                        @default("Convertex-1") // "Convertex-1", "Convertex-2", etc.
+  operatorName           String?
+  operatorId             String?
+  supervisorName         String?
+  status                 String                        @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy             String?
+  approvedAt             DateTime?
+  remarks                String?
+  totalProductionKg      Float                         @default(0) // Production in kg
+  totalLoomWasteKg       Float                         @default(0)
+  totalLoomWastePct      Float                         @default(0)
+  totalLamWasteKg        Float                         @default(0)
+  totalLamWastePct       Float                         @default(0)
+  totalPrintWasteKg      Float                         @default(0)
+  totalPrintWastePct     Float                         @default(0)
+  totalMachineWasteKg    Float                         @default(0)
+  totalMachineWastePct   Float                         @default(0)
+  totalCoverPatchWasteKg Float                         @default(0)
+  totalCoverPatchWastePct Float                        @default(0)
+  totalWastageKg         Float                         @default(0)
+  totalWastagePct        Float                         @default(0)
+  totalNetProductionKg   Float                         @default(0)
+  entries                ConvertexWastageReportEntry[]
+  createdAt              DateTime                      @default(now())
+  updatedAt              DateTime                      @updatedAt
+
+  @@unique([date, shiftName, machineNo])
+  @@index([date])
+  @@index([shiftName])
+  @@index([machineNo])
+  @@index([status])
+}
+
+model ConvertexWastageReportEntry {
+  id                  String                 @id @default(cuid())
+  reportId            String
+  report              ConvertexWastageReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  sequence            Int                    @default(1)
+  companyName         String?                // Company / Party Name
+  quality             String                 // Quality Name
+  rollNumber          String                 // Roll Number
+  productionKg        Float                  @default(0)
+  loomWasteKg         Float                  @default(0)
+  loomWastePct        Float                  @default(0)
+  lamWasteKg          Float                  @default(0)
+  lamWastePct         Float                  @default(0)
+  printWasteKg        Float                  @default(0)
+  printWastePct       Float                  @default(0)
+  machineWasteKg      Float                  @default(0)
+  machineWastePct     Float                  @default(0)
+  coverPatchWasteKg   Float                  @default(0)
+  coverPatchWastePct  Float                  @default(0)
+  totalWasteKg        Float                  @default(0)
+  totalWastePct       Float                  @default(0)
+  netProductionKg     Float                  @default(0)
+  remarks             String?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@index([reportId])
+  @@index([quality])
+  @@index([rollNumber])
+  @@index([companyName])
+}
+
+model ValvomaticDailyReport {
+  id                  String                       @id @default(cuid())
+  date                String                       // YYYY-MM-DD
+  shiftName           String                       // "Day Shift", "Night Shift", etc.
+  machineNo           String                       @default("Valvomatic-1") // "Valvomatic-1", "Valvomatic-2", etc.
+  companyName         String?                      @default("FLEXICOM INDUSTRIES PVT. LIMITED, KATHUA")
+  unitName            String?                      @default("Unit-1")
+  operatorName        String?
+  operatorId          String?
+  supervisorName      String?
+  status              String                       @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy          String?
+  approvedAt          DateTime?
+  remarks             String?
+  totalRolls          Int                          @default(0)
+  totalRollMtr        Float                        @default(0)
+  totalNetWt          Float                        @default(0)
+  avgWeightGsm        Float?                       @default(0) // (totalNetWt / totalRollMtr) * 1000
+  totalProductionPcs  Float                        @default(0) // Total bags / sacks produced
+  totalProductionKg   Float?                       @default(0) // Total bags produced in kg
+  totalCoverPatchOs   Float?                       @default(0) // Total Cover Patch OS
+  totalCoverPatchDs   Float?                       @default(0) // Total Cover Patch DS
+  totalValvePatch     Float?                       @default(0) // Total Valve Patch
+  totalTargetPcs      Float                        @default(0)
+  totalLoomWasteKg    Float                        @default(0)
+  totalLamWasteKg     Float                        @default(0)
+  totalPrintWasteKg   Float                        @default(0)
+  totalMachineWasteKg Float                        @default(0)
+  totalWastageKg      Float                        @default(0)
+  totalWastagePct     Float                        @default(0)
+  totalWastageMtdKg   Float                        @default(0)
+  entries             ValvomaticDailyReportEntry[]
+  createdAt           DateTime                     @default(now())
+  updatedAt           DateTime                     @updatedAt
+
+  @@unique([date, shiftName, machineNo])
+  @@index([date])
+  @@index([shiftName])
+  @@index([machineNo])
+  @@index([status])
+}
+
+model ValvomaticDailyReportEntry {
+  id                   String                @id @default(cuid())
+  reportId             String
+  report               ValvomaticDailyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  sequence             Int                   @default(1)
+  companyName          String?               // Company Name e.g. "Ambuja", "UltraTech"
+  unitName             String?               // Unit Name e.g. "Ropar", "Unit-1"
+  grade                String?               // Grade e.g. "PPC", "OPC"
+  targetProductionPcs  Float?                // Target Production (in pcs)
+  partyName            String?               // Party Name (legacy)
+  quality              String?               // Quality Name
+  rollNumber           String                // Roll No.
+  loomNumber           String?               // Loom No.
+  rollMtr              Float                 @default(0) // Roll Mtr
+  netWeight            Float                 @default(0) // Net Wt in kg
+  avgWeight            Float                 @default(0) // Avg. = (netWeight / rollMtr) * 1000 in g/m
+  openingMeterReading  Float                 @default(0) // Opening Meter Reading
+  closingMeterReading  Float                 @default(0) // Closing Meter Reading
+  coverPatchOs         Float?                @default(0) // Cover Patch OS
+  coverPatchDs         Float?                @default(0) // Cover Patch DS
+  valvePatch           Float?                @default(0) // Valve Patch
+  productionPcs        Float                 @default(0) // Production (In Pcs)
+  productionKg         Float?                @default(0) // Production (In Kg)
+  loomFabricWasteKg    Float                 @default(0) // Loom Fabric Wastage (In Kg)
+  lamFabricWasteKg     Float                 @default(0) // Lam Fabric Wastage (In Kg)
+  printFabricWasteKg   Float                 @default(0) // Print Fabric Wastage (In Kg)
+  machineWasteKg       Float                 @default(0) // Machine Wastage (In Kg)
+  totalWastageKg       Float                 @default(0) // Total Wastage (In Kg)
+  totalWastagePct      Float                 @default(0) // Total Wastage (%)
+  totalWastageMtdKg    Float                 @default(0) // Total Wastage MTD (In Kg)
+  remarks              String?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@index([reportId])
+  @@index([rollNumber])
+  @@index([quality])
+  @@index([partyName])
+  @@index([companyName])
+  @@index([loomNumber])
+}
+
+model ValvomaticWastageReport {
+  id                      String                         @id @default(cuid())
+  date                    String                         // YYYY-MM-DD
+  shiftName               String                         // "Day Shift", "Night Shift", etc.
+  machineNo               String                         @default("Valvomatic-1") // "Valvomatic-1", "Valvomatic-2", etc.
+  operatorName            String?
+  operatorId              String?
+  supervisorName          String?
+  status                  String                         @default("DRAFT") // "DRAFT" | "SUBMITTED" | "APPROVED"
+  approvedBy              String?
+  approvedAt              DateTime?
+  remarks                 String?
+  totalProductionKg       Float                          @default(0) // Production in kg
+  totalLoomWasteKg        Float                          @default(0)
+  totalLoomWastePct       Float                          @default(0)
+  totalLamWasteKg         Float                          @default(0)
+  totalLamWastePct        Float                          @default(0)
+  totalPrintWasteKg       Float                          @default(0)
+  totalPrintWastePct      Float                          @default(0)
+  totalMachineWasteKg     Float                          @default(0)
+  totalMachineWastePct    Float                          @default(0)
+  totalCoverPatchWasteKg  Float                          @default(0)
+  totalCoverPatchWastePct Float                          @default(0)
+  totalWastageKg          Float                          @default(0)
+  totalWastagePct         Float                          @default(0)
+  totalNetProductionKg    Float                          @default(0)
+  entries                 ValvomaticWastageReportEntry[]
+  createdAt               DateTime                       @default(now())
+  updatedAt               DateTime                       @updatedAt
+
+  @@unique([date, shiftName, machineNo])
+  @@index([date])
+  @@index([shiftName])
+  @@index([machineNo])
+  @@index([status])
+}
+
+model ValvomaticWastageReportEntry {
+  id                 String                  @id @default(cuid())
+  reportId           String
+  report             ValvomaticWastageReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  sequence           Int                     @default(1)
+  companyName        String?                 // Company / Party Name
+  quality            String                  // Quality Name
+  rollNumber         String                  // Roll Number
+  productionKg       Float                   @default(0)
+  loomWasteKg        Float                   @default(0)
+  loomWastePct       Float                   @default(0)
+  lamWasteKg         Float                   @default(0)
+  lamWastePct        Float                   @default(0)
+  printWasteKg       Float                   @default(0)
+  printWastePct      Float                   @default(0)
+  machineWasteKg     Float                   @default(0)
+  machineWastePct    Float                   @default(0)
+  coverPatchWasteKg  Float                   @default(0)
+  coverPatchWastePct Float                   @default(0)
+  totalWasteKg       Float                   @default(0)
+  totalWastePct      Float                   @default(0)
+  netProductionKg    Float                   @default(0)
+  remarks            String?
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+
+  @@index([reportId])
+  @@index([quality])
+  @@index([rollNumber])
+  @@index([companyName])
+}
+
+
+// ==========================================
+// Phase 3: HR & Time Office (Biometric Attendance)
+// ==========================================
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  HALF_DAY
+  LATE
+  ON_DUTY
+  WEEKLY_OFF
+  HOLIDAY
+}
+
+enum PunchDirection {
+  IN
+  OUT
+  AUTO
+}
+
+enum PunchSource {
+  API_REALTIME
+  API_POLL
+  EXCEL_IMPORT
+  MANUAL_ENTRY
+}
+
+model BiometricDevice {
+  id             String    @id @default(cuid())
+  serialNumber   String    @unique
+  name           String    // e.g. "IKOLAHA FACTORY"
+  ipAddress      String?
+  location       String?   // "Main Gate", "Loom Shed", "Admin"
+  status         String    @default("OFFLINE") // ONLINE, OFFLINE
+  userCount      Int       @default(0)
+  faceCount      Int       @default(0)
+  fingerCount    Int       @default(0)
+  lastConnected  DateTime?
+  lastLogAt      DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  punches        AttendancePunch[]
+}
+
+model BiometricTerminalUser {
+  id              String   @id @default(cuid())
+  userId          String
+  name            String
+  deviceSerial    String
+  cardNumber      String?
+  accessFrom      String?
+  accessTo        String?
+  hasFaceTemplate Boolean  @default(false)
+  photoDataUrl    String?
+  isDeleted       Boolean  @default(false)
+  syncStatus      String   @default("SYNCED") // PENDING_ADD, PENDING_DELETE, SYNCED, ERROR
+  lastError       String?
+  lastSyncedAt    DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([userId, deviceSerial])
+  @@index([deviceSerial, isDeleted])
+  @@index([syncStatus])
+}
+
+model BiometricCommand {
+  id              String    @id @default(cuid())
+  commandType     String    // ADD_USER, DELETE_USER, GET_USER_DETAILS, GET_USER_IMAGE, SYNC_TIME, PULL_LOGS, GET_COMMANDS
+  deviceSerial    String?
+  targetUserId    String?
+  payload         Json
+  status          String    @default("PENDING") // PENDING, PROCESSING, COMPLETED, FAILED, CANCELLED
+  requestedById   String?
+  requestedByName String?
+  requestedIp     String?
+  responseMessage String?
+  resultPayload   Json?
+  attempts        Int       @default(0)
+  executedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([commandType, createdAt])
+}
+
+model AttendancePunch {
+  id             String         @id @default(cuid())
+  employeeCode   String
+  employeeName   String?
+  punchTime      DateTime
+  direction      PunchDirection @default(AUTO)
+  verifyMode     String?        // Face, Finger, Card, Password
+  source         PunchSource    @default(API_REALTIME)
+  rawPayload     Json?          // Verbatim device JSON for audit trail
+  
+  deviceId       String?
+  device         BiometricDevice? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  deviceName     String?
+
+  createdAt      DateTime       @default(now())
+
+  @@index([employeeCode, punchTime])
+  @@index([punchTime])
+  @@index([deviceId])
+}
+
+model DailyAttendance {
+  id             String           @id @default(cuid())
+  date           DateTime         @db.Date
+  employeeCode   String
+  employeeName   String
+  department     String           // "LOOM", "TAPE_PLANT", "LAMINATION", "PRINTING", "SECURITY", "ADMIN", etc.
+  
+  shiftId        String?
+  shift          Shift?           @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  shiftName      String?          // Dynamic from Shift master
+  
+  firstIn        DateTime?
+  lastOut        DateTime?
+  workHours      Float            @default(0.0)
+  overtimeHours  Float            @default(0.0)
+  status         AttendanceStatus @default(ABSENT)
+  isLate         Boolean          @default(false)
+  isRegularized  Boolean          @default(false)
+  regularizedBy  String?
+  regularizeNote String?
+
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@unique([date, employeeCode])
+  @@index([date, department])
+  @@index([status])
+}
+
+model ShiftHeadcount {
+  id             String   @id @default(cuid())
+  date           DateTime @db.Date
+  shiftName      String   // Dynamic shift name from Shift master (e.g. "Shift A")
+  department     String   // "LOOM", "TAPE_PLANT", "LAMINATION", "PRINTING", "CONVERTEX", "VALVOMATIC"
+  totalReported  Int      @default(0)
+  operatorsCount Int      @default(0)
+  helpersCount   Int      @default(0)
+  fittersCount   Int      @default(0)
+  supervisorCode String?
+  isVerified     Boolean  @default(false)
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([date, shiftName, department])
+  @@index([date, department])
+}
+
+// Durable Database Idempotency Persistence (ERP-004, Area 2)
+model IdempotencyRecord {
+  id           String    @id @default(cuid())
+  key          String
+  userId       String    @default("ANONYMOUS")
+  endpoint     String
+  method       String    @default("POST")
+  requestHash  String
+  status       String    @default("PROCESSING") // "PROCESSING", "COMPLETED", "FAILED"
+  statusCode   Int?
+  responseBody Json?
+  createdAt    DateTime  @default(now())
+  expiresAt    DateTime
+
+  @@unique([key, userId, endpoint, method])
+  @@index([expiresAt])
+  @@index([status, createdAt])
+}
+
+// Durable Database Background Task Persistence (ERP-023, Area 3)
+model BackgroundJobRecord {
+  id          String    @id
+  type        String
+  payload     Json?
+  status      String    @default("PENDING") // "PENDING", "PROCESSING", "COMPLETED", "FAILED", "CANCELLED"
+  progress    Int       @default(0)
+  result      Json?
+  error       String?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  startedAt   DateTime?
+  completedAt DateTime?
+
+  @@index([status])
+  @@index([createdById])
+}
+
+// ==========================================
+// Phase 5: Recycling Plant (RP) Daily Reports
+// ==========================================
+
+model RpWastageCollectionReport {
+  id             String   @id @default(cuid())
+  serialNo       Int      @default(1)
+  date           String   @unique // YYYY-MM-DD
+  shiftNames     Json     @default("[]") // Active shifts from Shift Master e.g. ["Day Shift", "Night Shift"]
+  operatorName   String?
+  operatorId     String?
+  supervisorName String?
+  sections       Json     @default("[]") // 8 departmental sections with shift values and custom rows
+  marginBlocks   Json     @default("{}") // Bobbin Cleaning, Segregation, Old Bobbin Cutting, Note Box
+  summaryTotalKg Float    @default(0)
+  grandTotalKg   Float     @default(0)
+  status         String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  approvedBy     String?
+  approvedAt     DateTime?
+  remarks        String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([status])
+  @@index([serialNo])
+}
+
+model RpProductionReport {
+  id                         String   @id @default(cuid())
+  serialNo                   Int      @default(1)
+  date                       String   @unique // YYYY-MM-DD
+  shiftNames                 Json     @default("[]") // Active shifts from Shift Master
+  operatorName               String?
+  operatorId                 String?
+  supervisorName             String?
+  rows                       Json     @default("[]") // Material/Particular stock & production ledger rows
+  totalOpeningStock          Float    @default(0)
+  totalProductionOnDate      Float    @default(0)
+  totalProductionMtd         Float    @default(0)
+  totalIssuedToTapePlant     Float    @default(0)
+  totalIssuedToTapePlantMtd  Float    @default(0)
+  totalLumpsOnDate           Float    @default(0)
+  totalLumpsMtd              Float    @default(0)
+  totalDispatchOnDate        Float    @default(0)
+  totalDispatchMtd           Float    @default(0)
+  totalClosingStock          Float     @default(0)
+  status                     String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED
+  approvedBy                 String?
+  approvedAt                 DateTime?
+  remarks                    String?
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  @@index([status])
+  @@index([serialNo])
+}
+
+// ==========================================
+// Document Control: Issued Document Register
+// ==========================================
+
+enum IssuedDocumentStatus {
+  ISSUED
+  RETRACTED
+}
+
+model IssuedDocument {
+  id              String               @id @default(cuid())
+  docRef          String               @unique
+  baseRef         String
+  revision        Int                  @default(1)
+  sourceModule    String               // e.g., SECURITY_GATE, TAPE_PLANT, LOOM, LAMINATION, PRINTING, CONVERTEX, VALVOMATIC, RECYCLING_PLANT, PRODUCTION
+  docType         String               // e.g., PRODUCTION_REPORT, WASTAGE_REPORT, GATE_TRANSPORT_SLIP, BOBBIN_ISSUE_SLIP
+  title           String
+  channel         String               @default("PRINT") // PRINT | WHATSAPP_PDF
+  status          IssuedDocumentStatus @default(ISSUED)
+  businessDate    String?              // YYYY-MM-DD when applicable
+  shiftName       String?
+  machineNo       String?
+  referenceTag    String?              // Roll No / Truck No / Slip No / Serial / Period label
+  sourceEntityId  String?
+  sourceUrl       String?
+  summarySnapshot Json?
+  documentHtmlGz  Bytes?
+  contentHash     String?
+  authCode        String?
+  issuedById      String?
+  issuedByName    String?
+  issuedByIp      String?
+  issuedAt        DateTime             @default(now())
+  retractedById   String?
+  retractedByName String?
+  retractedAt     DateTime?
+  retractReason   String?
+
+  issuedBy    User? @relation("IssuedDocumentIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  retractedBy User? @relation("IssuedDocumentRetractor", fields: [retractedById], references: [id], onDelete: SetNull)
+
+  @@unique([baseRef, revision])
+  @@index([baseRef])
+  @@index([status, issuedAt(sort: Desc)])
+  @@index([sourceModule, docType, issuedAt(sort: Desc)])
+  @@index([businessDate])
+  @@index([referenceTag])
+  @@index([issuedById])
+  @@index([issuedAt(sort: Desc)])
+}

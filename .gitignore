@@ -1,0 +1,59 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+!.env.example
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+/src/generated/prisma
+
+# PWA generated build assets
+/public/sw*
+/public/workbox*
+
+# Electron packaging output
+/dist-electron
+
+# scratch & temporary files
+/scratch/
+
+# ANKUR biometric worker runtime state & secrets
+/deploy/ankur-sync/ankur-sync.config.json
+/deploy/ankur-sync/sync-cursor.json
+/deploy/ankur-sync/*.log

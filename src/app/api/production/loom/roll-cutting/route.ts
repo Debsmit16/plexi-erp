@@ -1,0 +1,780 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { requireLoomApiPermission } from "@/lib/loom/permissions";
+import { getTotalFactoryLooms } from "@/lib/loom/loom-config";
+import { logAudit } from "@/lib/audit-logger";
+import { emitProductionSync } from "@/lib/realtime/production-bus";
+import { triggerOpportunisticPhotoPrune } from "@/lib/production/photo-retention";
+import { approvedSheetLockedResponse, isSheetApproved } from "@/lib/production/approval-lock";
+import { getNormalizedShiftCandidates } from "@/lib/loom/reading-sheet-google-docs-sync";
+import { resolveQualityFromCatalog } from "@/lib/master-data/quality-utils";
+import {
+  LoomRollCuttingEntryItem,
+  computeRollMeters,
+  computeRollWeightsAndAvg,
+  generateNextRollNumber,
+} from "@/lib/loom/loom-roll-cutting-types";
+
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
+
+/**
+ * Generates a permanently unique, monotonic, server-side roll number following
+ * the factory standard (e.g. ROL-YYYYMM-XXXXX).
+ * Queries both LoomRollCuttingEntry and Central ProductionRoll to ensure 100% collision-free guarantee.
+ */
+async function getGuaranteedServerRollNumber(targetDate?: string, offset: number = 0): Promise<string> {
+  const d = targetDate ? new Date(targetDate) : new Date();
+  const year = isNaN(d.getFullYear()) ? new Date().getFullYear() : d.getFullYear();
+  const month = String(isNaN(d.getMonth()) ? new Date().getMonth() + 1 : d.getMonth() + 1).padStart(2, "0");
+  const yearMonth = `${year}${month}`;
+  const prefix = `ROL-${yearMonth}-`;
+
+  const [cuttingEntries, prodRolls] = await Promise.all([
+    db.loomRollCuttingEntry.findMany({
+      where: { rollNumber: { startsWith: prefix } },
+      select: { rollNumber: true },
+      orderBy: { rollNumber: "desc" },
+      take: 50,
+    }),
+    db.productionRoll.findMany({
+      where: { rollNumber: { startsWith: prefix } },
+      select: { rollNumber: true },
+      orderBy: { rollNumber: "desc" },
+      take: 50,
+    }),
+  ]);
+
+  let maxSeq = 0;
+  const parseSeq = (rn: string) => {
+    const match = (rn || "").trim().match(/^ROL-\d{6}-(\d+)$/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (!isNaN(num) && num > maxSeq) {
+        maxSeq = num;
+      }
+    }
+  };
+
+  cuttingEntries.forEach((e) => parseSeq(e.rollNumber));
+  prodRolls.forEach((r) => parseSeq(r.rollNumber));
+
+  let nextSeq = maxSeq + 1 + offset;
+  let candidate = `${prefix}${String(nextSeq).padStart(5, "0")}`;
+
+  while (true) {
+    const [cExists, pExists] = await Promise.all([
+      db.loomRollCuttingEntry.findFirst({ where: { rollNumber: candidate }, select: { id: true } }),
+      db.productionRoll.findUnique({ where: { rollNumber: candidate }, select: { id: true } }),
+    ]);
+    if (!cExists && !pExists) {
+      break;
+    }
+    nextSeq += 1;
+    candidate = `${prefix}${String(nextSeq).padStart(5, "0")}`;
+  }
+
+  return candidate;
+}
+
+export async function GET(request: NextRequest) {
+  triggerOpportunisticPhotoPrune();
+  const authResult = await requireLoomApiPermission("canRead");
+  if (!authResult.ok) {
+    return NextResponse.json({ error: authResult.error }, { status: authResult.status });
+  }
+
+  const { searchParams } = new URL(request.url);
+  const actionParam = searchParams.get("action");
+  const dateParam = searchParams.get("date") || new Date().toISOString().slice(0, 10);
+  const shiftNameParam = searchParams.get("shiftName") || "DAY";
+  const search = searchParams.get("search")?.toLowerCase().trim() || "";
+
+  if (actionParam === "next-roll") {
+    try {
+      const rollNumber = await getGuaranteedServerRollNumber(dateParam);
+      return NextResponse.json({ rollNumber });
+    } catch (err: any) {
+      return NextResponse.json({ error: err?.message || "Failed to generate roll number" }, { status: 500 });
+    }
+  }
+
+  try {
+    const candidateShiftNames = getNormalizedShiftCandidates(shiftNameParam);
+
+    // Fetch existing report, shifts, operators, contractors, supervisors, loom mappings, tape recipes, and last roll number concurrently
+    // Fetch existing report, shifts, operators, contractors, supervisors, loom mappings, tape recipes, last roll number, and recent bobbin issues concurrently
+    const [shifts, operators, contractors, supervisors, mappings, qualityMasters, tapeRecipes, existingReport, lastEntry, recentBobbinIssues, recentRollEntries] = await Promise.all([
+      db.shift.findMany({
+        where: { isActive: true },
+        orderBy: { name: "asc" },
+      }),
+      db.operator.findMany({
+        where: { isActive: true },
+        orderBy: [{ section: "asc" }, { name: "asc" }],
+      }),
+      db.contractor.findMany({
+        where: { isActive: true },
+        orderBy: { name: "asc" },
+      }),
+      db.supervisor.findMany({
+        where: { isActive: true },
+        orderBy: { name: "asc" },
+      }),
+      db.loomMachineMapping.findMany({
+        where: { isActive: true },
+        orderBy: [{ colorGroup: "asc" }, { qualityCode: "asc" }],
+      }),
+      db.qualityMaster.findMany({
+        where: { isActive: true },
+        select: { id: true, qualityId: true, code: true, aliases: true, denier: true, reedSpaceCm: true, colour: true, colorGroup: true },
+      }),
+      db.tapePlantRecipe.findMany({
+        where: { isActive: true },
+        orderBy: [{ colorGroup: "asc" }, { code: "asc" }],
+      }),
+      db.loomRollCuttingReport.findFirst({
+        where: {
+          date: dateParam,
+          shiftName: { in: candidateShiftNames, mode: "insensitive" },
+        },
+        include: {
+          entries: {
+            orderBy: { sequence: "asc" },
+          },
+        },
+      }),
+      db.loomRollCuttingEntry.findFirst({
+        orderBy: { createdAt: "desc" },
+        select: { rollNumber: true },
+      }),
+      db.tapePlantBobbinIssue.findMany({
+        where: { status: { not: "CANCELLED" } },
+        orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+        take: 100,
+        select: {
+          id: true,
+          date: true,
+          recipeQuality: true,
+          loomNumber: true,
+          loomAllocations: true,
+        },
+      }),
+      db.loomRollCuttingEntry.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 200,
+        select: {
+          loomNumber: true,
+          qualityType: true,
+          size: true,
+        },
+      }),
+    ]);
+
+    // Build qualities catalog
+    const qualityMap = new Map<string, {
+      code: string;
+      colorGroup: string;
+      colour: string;
+      denier: number | null;
+      reedSpaceCm: number | null;
+      size: string;
+    }>();
+
+    qualityMasters.forEach((qm) => {
+      qualityMap.set(qm.code, {
+        code: qm.code,
+        colorGroup: qm.colorGroup || "Standard",
+        colour: qm.colour || "White",
+        denier: qm.denier ?? null,
+        reedSpaceCm: qm.reedSpaceCm ?? null,
+        size: qm.reedSpaceCm ? String(qm.reedSpaceCm * 10) : "",
+      });
+    });
+
+    tapeRecipes.forEach((r) => {
+      const qm = resolveQualityFromCatalog(r.code, qualityMasters);
+      const targetCode = qm ? qm.code : r.code;
+      const prev = qualityMap.get(targetCode);
+      qualityMap.set(targetCode, {
+        code: targetCode,
+        colorGroup: r.colorGroup || prev?.colorGroup || "Standard",
+        colour: r.colour || prev?.colour || "White",
+        denier: r.denier ?? prev?.denier ?? null,
+        reedSpaceCm: prev?.reedSpaceCm ?? r.spacerSize ?? null,
+        size: prev?.size || (r.spacerSize ? String(r.spacerSize * 10) : r.tapeWidth ? String(r.tapeWidth) : ""),
+      });
+    });
+
+    mappings.forEach((m) => {
+      const qm = resolveQualityFromCatalog(m.qualityCode, qualityMasters);
+      const targetCode = qm ? qm.code : m.qualityCode;
+      const existing = qualityMap.get(targetCode);
+      qualityMap.set(targetCode, {
+        code: targetCode,
+        colorGroup: m.colorGroup || existing?.colorGroup || "Standard",
+        colour: m.colour || existing?.colour || "White",
+        denier: m.denier ?? existing?.denier ?? null,
+        reedSpaceCm: m.reedSpaceCm ?? existing?.reedSpaceCm ?? null,
+        size: m.reedSpaceCm ? String(m.reedSpaceCm * 10) : existing?.size || (m.tapeWidth ? String(m.tapeWidth) : ""),
+      });
+    });
+
+    // Build loom allocation quick-reference map
+    const TOTAL_LOOMS = await getTotalFactoryLooms();
+    const loomAllocations: Record<number, { qualityCode: string; size: string; denier: string }> = {};
+
+    // 1. Authoritative loom mappings (from Loom Summary / Loom Machine Mapping)
+    for (const mapping of mappings) {
+      const qSpec = qualityMap.get(mapping.qualityCode);
+      const reedSize = mapping.reedSpaceCm ? String(mapping.reedSpaceCm * 10) : "";
+      for (const loomNum of mapping.loomNumbers || []) {
+        if (typeof loomNum === "number" && loomNum >= 1 && loomNum <= TOTAL_LOOMS) {
+          loomAllocations[loomNum] = {
+            qualityCode: mapping.qualityCode,
+            size: qSpec?.size || reedSize || (mapping.tapeWidth ? String(mapping.tapeWidth) : ""),
+            denier: qSpec?.denier ? String(qSpec.denier) : (mapping.denier ? String(mapping.denier) : ""),
+          };
+        }
+      }
+    }
+
+    // 2. Active bobbin issue allocations for looms without mapping
+    for (const issue of recentBobbinIssues) {
+      const rec = (issue.recipeQuality || "").trim();
+      if (!rec) continue;
+      const qSpec = qualityMap.get(rec);
+      const multiAlloc = Array.isArray(issue.loomAllocations) ? (issue.loomAllocations as any[]) : [];
+      if (multiAlloc.length > 0) {
+        for (const alloc of multiAlloc) {
+          const lNum = Number(alloc.loomNumber);
+          if (lNum && lNum >= 1 && lNum <= TOTAL_LOOMS && !loomAllocations[lNum]) {
+            loomAllocations[lNum] = {
+              qualityCode: rec,
+              size: qSpec?.size || "",
+              denier: qSpec?.denier ? String(qSpec.denier) : "",
+            };
+          }
+        }
+      } else if (issue.loomNumber) {
+        const lNum = Number(issue.loomNumber);
+        if (lNum && lNum >= 1 && lNum <= TOTAL_LOOMS && !loomAllocations[lNum]) {
+          loomAllocations[lNum] = {
+            qualityCode: rec,
+            size: qSpec?.size || "",
+            denier: qSpec?.denier ? String(qSpec.denier) : "",
+          };
+        }
+      }
+    }
+
+    // 3. Fallback from recent roll cutting entries for unmapped looms
+    for (const entry of recentRollEntries) {
+      const lNum = Number(entry.loomNumber);
+      if (lNum && lNum >= 1 && lNum <= TOTAL_LOOMS && !loomAllocations[lNum] && entry.qualityType) {
+        const qSpec = qualityMap.get(entry.qualityType);
+        loomAllocations[lNum] = {
+          qualityCode: entry.qualityType,
+          size: entry.size || qSpec?.size || "",
+          denier: qSpec?.denier ? String(qSpec.denier) : "",
+        };
+      }
+    }
+
+    // Ensure all allocated qualities exist in availableQualities catalog
+    Object.values(loomAllocations).forEach((alloc) => {
+      if (alloc.qualityCode && !qualityMap.has(alloc.qualityCode)) {
+        qualityMap.set(alloc.qualityCode, {
+          code: alloc.qualityCode,
+          colorGroup: "Standard",
+          colour: "White",
+          denier: alloc.denier ? Number(alloc.denier) : null,
+          reedSpaceCm: alloc.size ? Number(alloc.size) / 10 : null,
+          size: alloc.size || "",
+        });
+      }
+    });
+
+    const availableQualities = Array.from(qualityMap.values()).sort((a, b) => a.code.localeCompare(b.code));
+
+    // Process entries
+    let entries: LoomRollCuttingEntryItem[] = [];
+    if (existingReport && existingReport.entries.length > 0) {
+      entries = existingReport.entries.map((e, idx) => {
+        const meter = computeRollMeters(e.initialReading, e.finalReading);
+        const { nettWeightKg, avgWeightPerMeter } = computeRollWeightsAndAvg(
+          meter,
+          e.grossWeightKg,
+          e.tareWeightKg
+        );
+
+        return {
+          id: e.id,
+          sequence: e.sequence || idx + 1,
+          rollNumber: e.rollNumber,
+          loomNumber: e.loomNumber,
+          size: e.size || "",
+          qualityType: e.qualityType,
+          initialReading: e.initialReading,
+          finalReading: e.finalReading,
+          meter,
+          grossWeightKg: e.grossWeightKg,
+          tareWeightKg: e.tareWeightKg,
+          nettWeightKg,
+          avgWeightPerMeter,
+          contractor: e.contractor || "",
+          supervisorSign: e.supervisorSign || "",
+          remarks: e.remarks || "",
+          photoUrl: e.photoUrl || null,
+          productionRollId: e.productionRollId || null,
+        };
+      });
+    }
+
+    // Calculate report totals & KPIs
+    const totalRollsCount = entries.length;
+    const totalMeters = Math.round(entries.reduce((s, e) => s + (Number(e.meter) || 0), 0) * 100) / 100;
+    const totalGrossWtKg = Math.round(entries.reduce((s, e) => s + (Number(e.grossWeightKg) || 0), 0) * 100) / 100;
+    const totalTareWtKg = Math.round(
+      entries.reduce((s, e) => {
+        const tareVal = e.tareWeightKg !== "" && e.tareWeightKg !== null && e.tareWeightKg !== undefined
+          ? (!isNaN(Number(e.tareWeightKg)) ? Number(e.tareWeightKg) : 1.2)
+          : 1.2;
+        return s + tareVal;
+      }, 0) * 100
+    ) / 100;
+    const totalNettWtKg = Math.round(entries.reduce((s, e) => s + (Number(e.nettWeightKg) || 0), 0) * 100) / 100;
+    const averageWeightPerMeter = totalMeters > 0 && totalNettWtKg > 0
+      ? Math.round(((totalNettWtKg * 1000) / totalMeters) * 10) / 10
+      : 0;
+
+    const uniqueLooms = new Set(entries.map((e) => e.loomNumber));
+
+    // Optional Search Filter
+    let filteredEntries = entries;
+    if (search) {
+      filteredEntries = entries.filter((e) =>
+        e.rollNumber.toLowerCase().includes(search) ||
+        String(e.loomNumber).includes(search) ||
+        `#${e.loomNumber}`.includes(search) ||
+        (e.qualityType && e.qualityType.toLowerCase().includes(search)) ||
+        (e.contractor && e.contractor.toLowerCase().includes(search)) ||
+        (e.size && e.size.toLowerCase().includes(search)) ||
+        (e.supervisorSign && e.supervisorSign.toLowerCase().includes(search)) ||
+        (e.remarks && e.remarks.toLowerCase().includes(search))
+      );
+    }
+
+    const suggestedNextRoll = await getGuaranteedServerRollNumber(dateParam);
+
+    return NextResponse.json({
+      report: {
+        id: existingReport?.id || null,
+        date: dateParam,
+        shiftName: shiftNameParam,
+        supervisorName: existingReport?.supervisorName || "",
+        preparedBy: existingReport?.preparedBy || "",
+        checkedBy: existingReport?.checkedBy || "",
+        approvedBy: existingReport?.approvedBy || "",
+        status: existingReport?.status || "DRAFT",
+        remarks: existingReport?.remarks || "",
+        totalRollsCount,
+        totalMeters,
+        totalGrossWtKg,
+        totalTareWtKg,
+        totalNettWtKg,
+        averageWeightPerMeter,
+        createdAt: existingReport?.createdAt?.toISOString(),
+        updatedAt: existingReport?.updatedAt?.toISOString(),
+      },
+      entries: filteredEntries,
+      kpis: {
+        totalLooms: TOTAL_LOOMS,
+        totalRollsCount,
+        totalMeters,
+        totalGrossWtKg,
+        totalTareWtKg,
+        totalNettWtKg,
+        averageWeightPerMeter,
+        activeLoomsCount: uniqueLooms.size,
+      },
+      availableShifts: shifts.map((s) => ({ id: s.id, name: s.name })),
+      availableOperators: operators.map((o) => ({
+        id: o.id,
+        name: o.name,
+        employeeCode: o.code,
+        section: o.section,
+        designation: o.designation,
+      })),
+      availableContractors: contractors.map((c) => ({
+        id: c.id,
+        name: c.name,
+        code: c.code,
+        section: c.section,
+      })),
+      availableSupervisors: supervisors.map((s) => ({
+        id: s.id,
+        name: s.name,
+        code: s.code,
+        department: s.department,
+      })),
+      availableQualities,
+      loomAllocations,
+      suggestedNextRollNumber: suggestedNextRoll,
+    });
+  } catch (error: any) {
+    console.error("GET /api/production/loom/roll-cutting error:", error);
+    return NextResponse.json({ error: error.message || "Failed to fetch Roll Cutting Report" }, { status: 500 });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  const authResult = await requireLoomApiPermission("canWrite");
+  if (!authResult.ok) {
+    return NextResponse.json({ error: authResult.error }, { status: authResult.status });
+  }
+
+  try {
+    const body = await request.json();
+    const action = body.action || "SAVE_REPORT";
+    const date = body.date || new Date().toISOString().slice(0, 10);
+    const shiftName = body.shiftName || "Day Shift";
+    const userEmail = authResult.session?.user?.email || "System User";
+
+    // -------------------------------------------------------------
+    // ACTION 1: SAVE_REPORT
+    // -------------------------------------------------------------
+    if (action === "SAVE_REPORT") {
+      const {
+        entries = [],
+        supervisorName = "",
+        preparedBy = "",
+        checkedBy = "",
+        approvedBy = "",
+        remarks = "",
+        status = "DRAFT",
+      } = body;
+
+      let reportTotalMeters = 0;
+      let reportTotalGross = 0;
+      let reportTotalTare = 0;
+      let reportTotalNett = 0;
+
+      const processedEntries = (entries as LoomRollCuttingEntryItem[]).map((e, idx) => {
+        const initRdg = e.initialReading !== "" && e.initialReading !== null && e.initialReading !== undefined
+          ? (Number(e.initialReading) || 0)
+          : 0;
+        const finalRdg = e.finalReading !== "" && e.finalReading !== null && e.finalReading !== undefined
+          ? (Number(e.finalReading) || 0)
+          : 0;
+        const meter = computeRollMeters(initRdg, finalRdg);
+        const gross = e.grossWeightKg !== "" && e.grossWeightKg !== null && e.grossWeightKg !== undefined
+          ? (Number(e.grossWeightKg) || 0)
+          : 0;
+        const tare = e.tareWeightKg !== "" && e.tareWeightKg !== null && e.tareWeightKg !== undefined
+          ? (!isNaN(Number(e.tareWeightKg)) && Number(e.tareWeightKg) >= 0 ? Number(e.tareWeightKg) : 1.2)
+          : 1.2;
+        const { nettWeightKg, avgWeightPerMeter } = computeRollWeightsAndAvg(meter, gross, tare);
+
+        reportTotalMeters += meter;
+        reportTotalGross += gross;
+        reportTotalTare += tare;
+        reportTotalNett += nettWeightKg;
+
+        return {
+          id: e.id || undefined,
+          sequence: idx + 1,
+          rollNumber: (e.rollNumber || "").trim().toUpperCase(),
+          loomNumber: Number(e.loomNumber) || 1,
+          size: e.size?.trim() || null,
+          qualityType: (e.qualityType || "STANDARD").trim(),
+          contractor: e.contractor?.trim() || null,
+          initialReading: initRdg,
+          finalReading: finalRdg,
+          meter,
+          grossWeightKg: gross,
+          tareWeightKg: tare,
+          nettWeightKg,
+          avgWeightPerMeter,
+          supervisorSign: e.supervisorSign?.trim() || supervisorName?.trim() || null,
+          remarks: e.remarks?.trim() || null,
+          photoUrl: e.photoUrl?.trim() || null,
+          productionRollId: e.productionRollId || null,
+        };
+      });
+
+      // Ensure every roll has a guaranteed unique monotonic roll number
+      for (let i = 0; i < processedEntries.length; i++) {
+        if (!processedEntries[i].rollNumber) {
+          processedEntries[i].rollNumber = await getGuaranteedServerRollNumber(date, i);
+        }
+      }
+
+      const averageWeightPerMeter = reportTotalMeters > 0 && reportTotalNett > 0
+        ? Math.round(((reportTotalNett * 1000) / reportTotalMeters) * 10) / 10
+        : 0;
+
+      const candidateShiftNames = getNormalizedShiftCandidates(shiftName);
+      const existingReport = await db.loomRollCuttingReport.findFirst({
+        where: {
+          date,
+          shiftName: { in: candidateShiftNames, mode: "insensitive" },
+        },
+      });
+
+      const targetShiftName = existingReport?.shiftName || shiftName;
+
+      if (existingReport && isSheetApproved(existingReport.status)) {
+        return approvedSheetLockedResponse("Loom Roll Cutting Report", existingReport.approvedBy);
+      }
+
+      // Upsert report header
+      const savedReport = await db.loomRollCuttingReport.upsert({
+        where: {
+          date_shiftName: {
+            date,
+            shiftName: targetShiftName,
+          },
+        },
+        update: {
+          supervisorName,
+          supervisorId: body.supervisorId || undefined,
+          preparedBy: preparedBy || userEmail,
+          checkedBy,
+          approvedBy,
+          totalRollsCount: processedEntries.length,
+          totalMeters: reportTotalMeters,
+          totalGrossWtKg: reportTotalGross,
+          totalTareWtKg: reportTotalTare,
+          totalNettWtKg: reportTotalNett,
+          averageWeightPerMeter,
+          status,
+          remarks,
+        },
+        create: {
+          date,
+          shiftName: targetShiftName,
+          supervisorName,
+          supervisorId: body.supervisorId || undefined,
+          preparedBy: preparedBy || userEmail,
+          checkedBy,
+          approvedBy,
+          totalRollsCount: processedEntries.length,
+          totalMeters: reportTotalMeters,
+          totalGrossWtKg: reportTotalGross,
+          totalTareWtKg: reportTotalTare,
+          totalNettWtKg: reportTotalNett,
+          averageWeightPerMeter,
+          status,
+          remarks,
+        },
+      });
+
+      // Non-destructive atomic row-level upserts executed concurrently per roll
+      // (eliminates O(N) sequential Neon roundtrips while preserving concurrent edits)
+      await Promise.all(
+        processedEntries.map(async (item) => {
+          const entryData = {
+            sequence: item.sequence,
+            rollNumber: item.rollNumber,
+            loomNumber: item.loomNumber,
+            size: item.size,
+            qualityType: item.qualityType,
+            contractor: item.contractor,
+            initialReading: item.initialReading,
+            finalReading: item.finalReading,
+            meter: item.meter,
+            grossWeightKg: item.grossWeightKg,
+            tareWeightKg: item.tareWeightKg,
+            nettWeightKg: item.nettWeightKg,
+            avgWeightPerMeter: item.avgWeightPerMeter,
+            supervisorSign: item.supervisorSign,
+            remarks: item.remarks,
+            photoUrl: item.photoUrl ? String(item.photoUrl).trim() : null,
+            productionRollId: item.productionRollId,
+          };
+
+          if (item.id) {
+            await db.loomRollCuttingEntry.upsert({
+              where: { id: item.id },
+              update: entryData,
+              create: {
+                id: item.id,
+                reportId: savedReport.id,
+                ...entryData,
+              },
+            });
+          } else {
+            const existing = await db.loomRollCuttingEntry.findFirst({
+              where: {
+                reportId: savedReport.id,
+                rollNumber: item.rollNumber,
+              },
+              select: { id: true },
+            });
+
+            if (existing) {
+              await db.loomRollCuttingEntry.update({
+                where: { id: existing.id },
+                data: entryData,
+              });
+            } else {
+              await db.loomRollCuttingEntry.create({
+                data: {
+                  reportId: savedReport.id,
+                  ...entryData,
+                },
+              });
+            }
+          }
+        })
+      );
+
+      // Explicit deletion of specific rolls + Central ProductionRoll sync executed concurrently
+      const postEntryOps: Promise<unknown>[] = [];
+
+      if (Array.isArray(body.deletedRollIds) && body.deletedRollIds.length > 0) {
+        postEntryOps.push(
+          db.loomRollCuttingEntry.deleteMany({
+            where: {
+              reportId: savedReport.id,
+              id: { in: body.deletedRollIds },
+            },
+          })
+        );
+      }
+      if (Array.isArray(body.deletedRollNumbers) && body.deletedRollNumbers.length > 0) {
+        postEntryOps.push(
+          db.loomRollCuttingEntry.deleteMany({
+            where: {
+              reportId: savedReport.id,
+              rollNumber: { in: body.deletedRollNumbers },
+            },
+          })
+        );
+      }
+
+      for (const item of processedEntries) {
+        if (item.rollNumber && item.meter > 0) {
+          const rollType = item.qualityType.toUpperCase().includes("LPP") ? "LPP" : "PP";
+          const weightVal = item.nettWeightKg > 0 ? item.nettWeightKg : Math.round(item.meter * 0.16 * 100) / 100;
+          const characteristics = {
+            loomNumber: item.loomNumber,
+            qualityType: item.qualityType,
+            size: item.size,
+            initialReading: item.initialReading,
+            finalReading: item.finalReading,
+            grossWeightKg: item.grossWeightKg,
+            tareWeightKg: item.tareWeightKg,
+            nettWeightKg: item.nettWeightKg,
+            avgWeightPerMeter: item.avgWeightPerMeter,
+            date,
+            shiftName: targetShiftName,
+            supervisorSign: item.supervisorSign,
+            photoUrl: item.photoUrl ? String(item.photoUrl).trim() : null,
+          };
+          const remarksText = `Loom #${item.loomNumber} Roll Cut: ${item.qualityType} (${item.meter}m, ${weightVal}kg)`;
+
+          postEntryOps.push(
+            db.productionRoll
+              .upsert({
+                where: { rollNumber: item.rollNumber },
+                create: {
+                  rollNumber: item.rollNumber,
+                  rollType,
+                  weight: weightVal,
+                  length: item.meter,
+                  qualityStatus: "PASSED",
+                  sourcePhase: "LOOM",
+                  characteristics,
+                  remarks: remarksText,
+                },
+                update: {
+                  rollType,
+                  weight: weightVal,
+                  length: item.meter,
+                  characteristics,
+                  remarks: remarksText,
+                },
+              })
+              .catch((e) => console.error(`Roll stock sync notice for ${item.rollNumber}:`, e?.message))
+          );
+        }
+      }
+
+      if (postEntryOps.length > 0) {
+        await Promise.all(postEntryOps);
+      }
+
+      await logAudit({
+        action: "UPDATE",
+        module: "LOOM",
+        entityId: savedReport.id,
+        newValues: {
+          details: `Saved Daily Loom Roll Cutting Report for ${date} (${targetShiftName}): ${processedEntries.length} rolls, ${reportTotalMeters.toLocaleString()}m, ${reportTotalNett.toFixed(2)}kg nett weight, avg ${averageWeightPerMeter} g/m.`,
+        },
+      });
+
+      emitProductionSync({
+        module: "loom",
+        sheet: "roll-cutting",
+        action: status === "SUBMITTED" ? "SUBMIT" : "SAVE",
+        date,
+        shift: targetShiftName,
+        clientId: body.clientId,
+        user: {
+          name: authResult.session?.user?.name || supervisorName || "Operator",
+          email: authResult.session?.user?.email,
+          role: (authResult.session?.user as any)?.roleName || (authResult.session?.user as any)?.role || "Supervisor",
+        },
+        timestamp: Date.now(),
+      });
+
+      return NextResponse.json({
+        success: true,
+        reportId: savedReport.id,
+        totalRollsCount: processedEntries.length,
+        totalMeters: reportTotalMeters,
+        totalGrossWtKg: reportTotalGross,
+        totalTareWtKg: reportTotalTare,
+        totalNettWtKg: reportTotalNett,
+        averageWeightPerMeter,
+        message: "Daily Loom Roll Cutting Report saved successfully",
+      });
+    }
+
+    // -------------------------------------------------------------
+    // ACTION 2: DELETE_REPORT
+    // -------------------------------------------------------------
+    if (action === "DELETE_REPORT") {
+      const existing = await db.loomRollCuttingReport.findUnique({
+        where: { date_shiftName: { date, shiftName } },
+      });
+
+      if (existing) {
+        await db.loomRollCuttingReport.delete({
+          where: { id: existing.id },
+        });
+
+        await logAudit({
+          action: "DELETE",
+          module: "LOOM",
+          entityId: existing.id,
+          newValues: {
+            details: `Deleted Daily Loom Roll Cutting Report for ${date} (${shiftName})`,
+          },
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: "Daily Loom Roll Cutting Report reset to clean blank state",
+      });
+    }
+
+    return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 });
+  } catch (error: any) {
+    console.error("POST /api/production/loom/roll-cutting error:", error);
+    return NextResponse.json({ error: error.message || "Failed to process Roll Cutting action" }, { status: 500 });
+  }
+}
